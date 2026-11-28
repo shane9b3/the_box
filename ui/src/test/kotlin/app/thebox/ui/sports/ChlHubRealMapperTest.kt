@@ -58,7 +58,8 @@ import org.robolectric.annotation.GraphicsMode
  * the Matchup, Goals and Box score sheets, at Default and Largest. Nothing is cut (no overflow, no ellipsis, nothing
  * outside the 720 × 864 panel or the 968 × 864 sheet), and every final (all three leagues) shows the three stars on the
  * summary's second line with the game-winning goal on one line. Review pictures go to `ui/build/chl-hub/real-*.png`
- * (no goldens: `ChlSheetsTest` owns those).
+ * (no goldens: `ChlSheetsTest` owns those). (CHL live integration) Also the three live captures (29246, 29248, 29241)
+ * into the live panel, the live Goals sheet and the live Box score, and a status-1 body on a live board.
  *
  * The switch is the build's (`ChlHubUi.enabled` is not touched): this test also proves the shipped panel is the detailed
  * one.
@@ -230,6 +231,140 @@ class ChlHubRealMapperTest {
         rule.onNodeWithTag(BOX_HOCKEY_LINE_SCORE_TAG).assertExists()
         val all = texts(rule.onNodeWithTag(SHOT, useUnmergedTree = true).fetchSemanticsNode()).mapNotNull { layout(it)?.layoutInput?.text?.text }
         assertTrue(all.containsAll(listOf("15", "17", "38", "21")))
+    }
+
+    // ================================================================== (CHL live integration, §15.9 N6, §15.13)
+
+    private val liveOhl by lazy { summary(League.OHL, "29246", ChlHubFixtures.SUMMARY_LIVE_OHL_29246) }
+    private val liveGoalsOhl by lazy { summary(League.OHL, "29248", ChlHubFixtures.SUMMARY_LIVE_GOALS_OHL_29248) }
+    private val intOhl by lazy { summary(League.OHL, "29241", ChlHubFixtures.SUMMARY_INT_OHL_29241) }
+
+    @Test fun theShippedLiveSwitchIsOn() {
+        assertTrue(SportsConstants.CHL_HUB_LIVE_ENABLED)
+        assertTrue(ChlHubUi.liveEnabled)
+        assertTrue(ChlHubUi.liveOn(k.live29248()))
+    }
+
+    /**
+     * The three live captures through the real mapper into the live panel, at Default and Largest, with the build's
+     * switches: TEAM STATS, the latest goal on one line, the Periods line, the venue, Goals always offered; nothing cut.
+     */
+    @Test fun theLivePanelsFromTheRealMapperFit() {
+        val model = mutableStateOf(k.liveModel(k.live29248(), liveGoalsOhl.first))
+        val size = mutableStateOf(TextSize.DEFAULT)
+        UiTextScale.running = size.value
+        rule.setContent {
+            UiTextScale.running = size.value
+            BoxTheme {
+                key(size.value) {
+                    Box(Modifier.testTag(SHOT).background(DesignTokens.Colors.Canvas).padding(16.dp)) {
+                        HubPanel(model.value, clock24 = false, slotRequesters = remember { List(3) { FocusRequester() } }, onSlot = {}, onSlotFocus = {}, onExit = {}, entered = false)
+                    }
+                }
+            }
+        }
+        data class Case(val name: String, val game: GameSnapshot, val detail: GameDetail, val away: List<String>, val line0: String?, val line1: String?, val goals: String)
+        val cases = listOf(
+            Case("real-live-ohl", k.live29248(), liveGoalsOhl.first, listOf("8", "0/1", "61.1%", "2"), null, "Periods · 1st 1–2", "Goals (3)"),
+            Case("real-live-nogoals-ohl", k.live29246(), liveOhl.first, listOf("3", "0/0", "20.0%", "0"), "Periods · 1st 0–0", null, "Goals"),
+            Case("real-int-ohl", k.int29241(), intOhl.first, listOf("8", "0/2", "37.5%", "2"), "Periods · 1st 0–0", null, "Goals"),
+        )
+        val res = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().resources
+        for (s in listOf(TextSize.DEFAULT, TextSize.LARGEST)) for (c in cases) {
+            size.value = s
+            model.value = k.liveModel(c.game, c.detail)
+            rule.waitForIdle()
+            val name = "${c.name} at $s"
+            val panel = rule.onNodeWithTag(HUB_PANEL_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertNothingCut(name, panel)
+            val content = HubPanelContents.build(res, model.value, clock24 = false, factor = 1f, measure = { _, _, _ -> 1f }, locale = Locale.US)!!
+            assertEquals(name, listOf("Shots on goal", "Power play", "Faceoff %", "Penalty minutes"), content.rows.map { it.label })
+            assertEquals(name, c.away, content.rows.map { it.away })
+            assertEquals(name, c.goals, slotText(res, model.value.slots[2]))
+            assertTrue("$name: Goals is always offered live", model.value.slots[2].usable)
+            val line0 = summaryLine(0)
+            val line1 = summaryLine(1)
+            if (c.line0 != null) {
+                assertEquals(name, c.line0, line0?.layoutInput?.text?.text)
+                assertEquals("$name: no second line", null, line1)
+            } else {
+                assertEquals("$name: the latest goal takes one line", 1, line0?.lineCount)
+                assertTrue(name, line0!!.layoutInput.text.text.let { it.startsWith("Latest goal · Hayes") || it.startsWith("Latest · Hayes") })
+                assertEquals(name, c.line1, line1?.layoutInput?.text?.text)
+            }
+            save(if (s == TextSize.LARGEST) "${c.name}-largest" else c.name)
+        }
+    }
+
+    /** The live Goals sheet (29248, 29246) and the live Box score (29248, 29241) from the real mapper, at both sizes. */
+    @Test fun theLiveSheetsFromTheRealMapperFit() {
+        val which = mutableStateOf(0)
+        val size = mutableStateOf(TextSize.DEFAULT)
+        UiTextScale.running = size.value
+        rule.setContent {
+            UiTextScale.running = size.value
+            BoxTheme {
+                Box(Modifier.fillMaxSize().testTag(SHOT).background(DesignTokens.Colors.Canvas)) {
+                    key(which.value, size.value) {
+                        when (which.value) {
+                            0 -> GoalsSheet(k.live29248(), liveGoalsOhl.first, emptyMap(), emptyList(), null, onPlay = { _, _ -> }, onPlayArchive = {}, onMissingClip = {}, onClose = {}, nowMs = k.LIVE_NOW)
+                            1 -> GoalsSheet(k.live29246(), liveOhl.first, emptyMap(), emptyList(), null, onPlay = { _, _ -> }, onPlayArchive = {}, onMissingClip = {}, onClose = {}, nowMs = k.LIVE_NOW)
+                            2 -> BoxScoreSheet(k.live29248(), Fetch.Ok(liveGoalsOhl.second, 0L, null, 0), onRetry = {}, onClose = {})
+                            else -> BoxScoreSheet(k.int29241(), Fetch.Ok(intOhl.second, 0L, null, 0), onRetry = {}, onClose = {})
+                        }
+                    }
+                }
+            }
+        }
+        val names = listOf("real-goals-live-ohl", "real-goals-live-none-ohl", "real-box-live-ohl", "real-box-int-ohl")
+        val sheet = { Rect(px(856f), px(160f), px(856f + 968f), px(160f + 864f)) }
+        fun drawn() = texts(rule.onNodeWithTag(SHOT, useUnmergedTree = true).fetchSemanticsNode()).mapNotNull { layout(it)?.layoutInput?.text?.text }
+        for (s in listOf(TextSize.DEFAULT, TextSize.LARGEST)) names.forEachIndexed { i, name ->
+            size.value = s
+            which.value = i
+            rule.waitForIdle()
+            assertNothingCut("$name at $s", sheet())
+            val all = drawn()
+            when (i) {
+                0 -> {
+                    assertTrue(all.toString(), all.containsAll(listOf("A. Milojevic (4)", "H. Franssen (5)", "T. Hayes (12) · PP", "Box score so far")))
+                    assertFalse("no provisional game-winning tag live (L5)", all.any { it.contains("Game-winning") })
+                }
+                1 -> assertTrue(all.toString(), all.containsAll(listOf("No goals yet. Goals show here as the OHL posts them.", "Box score so far")))
+                2 -> {
+                    assertTrue(liveGoalsOhl.second.inPlay)
+                    // The line score so far: T is the sum of the 1st (OSH 1, SOO 2; shots 8, 11), not the board's score.
+                    assertTrue(all.toString(), all.containsAll(listOf("1", "2", "8", "11")))
+                    // The goalie lines (below the fold here): the goalies with seconds, with no in-net marker (R5).
+                    assertEquals(2, liveGoalsOhl.second.away.goalies.size + liveGoalsOhl.second.home.goalies.size)
+                    assertFalse("no in-net marker (R5)", all.any { it.contains("in net", ignoreCase = true) })
+                }
+                // The break: the 1st's line score (NB 0 and 8 shots, BRAM 0 and 7) with its totals.
+                else -> assertTrue(all.toString(), all.containsAll(listOf("0", "8", "7")) && all.contains("1st") && all.contains("T"))
+            }
+            save(if (s == TextSize.LARGEST) "$name-largest" else name)
+        }
+    }
+
+    /**
+     * (The WP-A / WP-B seam) A `gamesummary` body still at status 1 when the board is live: the real mapper gives a SCHEDULED
+     * detail with no score and an `inPlay` box (rule 5). It is no usable live detail: the panel shows the loading form, the
+     * headline is the board's, and the Goals sheet says the list is loading and still offers the box.
+     */
+    @Test fun aPreGameBodyOnALiveBoardIsNeverShownAsLive() {
+        val (pre, box) = summary(League.OHL, "29246", ChlHubFixtures.SUMMARY_PRE_OHL_29246)
+        assertEquals(app.thebox.core.sports.GamePhase.SCHEDULED, pre.fetchedPhase)
+        assertTrue("rule 5: any body not final", box.inPlay)
+        val res = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().resources
+        val g = k.live29246()
+        val m = k.liveModel(g, pre)
+        val c = HubPanelContents.build(res, m, clock24 = false, factor = 1f, measure = { _, _, _ -> 1f }, locale = Locale.US)!!
+        assertTrue("the loading form", c.loading)
+        assertTrue(c.rows.all { it.away == "–" && it.home == "–" })
+        assertTrue(c.summary.isEmpty())
+        assertEquals("the board's score", g.away.score to g.home.score, ChlHubUi.liveHeadline(g.away.score, g.home.score, pre.awayScore, pre.homeScore, detailNewer = true))
+        val rows = ChlHubUi.scoringRows(res, g, pre, emptyMap(), emptyList(), 0L, true)
+        assertEquals(listOf(ScoringRow.Info(res.getString(app.thebox.ui.R.string.sports_hub_reason_goals_loading_chl, "OHL")), ScoringRow.BoxScoreLink("Box score so far")), rows)
     }
 
     private companion object { const val SHOT = "chl_hub_real_shot" }

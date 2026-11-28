@@ -63,6 +63,8 @@ class ChlHubEndToEndTest {
     private lateinit var server: MockWebServer
     private val requests = CopyOnWriteArrayList<RecordedRequest>()
     @Volatile private var tablesFail = false
+    /** (CHL live integration) 29248's `gamesummary` answers with the captured final body (29239's) from here on. */
+    @Volatile private var finalFor29248 = false
 
     @Before fun start() {
         server = MockWebServer()
@@ -95,7 +97,7 @@ class ChlHubEndToEndTest {
                     "gamesummary" to "32952" -> ChlHubFixtures.SUMMARY_OT_QMJHL_32952
                     // (CHL live) The three live captures.
                     "gamesummary" to "29246" -> ChlHubFixtures.SUMMARY_LIVE_OHL_29246
-                    "gamesummary" to "29248" -> ChlHubFixtures.SUMMARY_LIVE_GOALS_OHL_29248
+                    "gamesummary" to "29248" -> if (finalFor29248) ChlHubFixtures.SUMMARY_OHL_29239 else ChlHubFixtures.SUMMARY_LIVE_GOALS_OHL_29248
                     "gamesummary" to "29241" -> ChlHubFixtures.SUMMARY_INT_OHL_29241
                     else -> null
                 }
@@ -266,8 +268,59 @@ class ChlHubEndToEndTest {
         assertEquals(4, h.calls.size)
     }
 
+    /**
+     * (CHL live integration, the WP-A / WP-B seam) The view model's refresh of an open live Box score, over the real HTTP,
+     * source, mapper and loop: it asks `boxScore` once per new `Ready.fetchedAtMono` (as `SportsViewModel.refreshOpenBox`
+     * does), and every answer is the saved box with **no request**, read at exactly that `Ready`'s time. Asks while no read
+     * is due cost nothing either. Once the board is FINAL the live box never answers: the one final read brings the final box.
+     */
+    @Test fun theOpenLiveBoxRefreshPerReadyCostsNoRequestAndNeverAnswersLiveAtTheFinal() = runTest {
+        val h = harness(chlLive = true)
+        val g = game(League.OHL, "29248", GamePhase.LIVE, wallBase - 3_600_000L)
+        h.repo.show(g)
+        settle(dwell)
+        var seen: Long? = null
+        var asks = 0
+        // Three minutes in 5 s steps: the open sheet re-asks on each new Ready, and once more between reads.
+        repeat(36) { step ->
+            settle(5_000)
+            val r = h.ready
+            if (r.fetchedAtMono != seen || step % 7 == 3) {
+                seen = r.fetchedAtMono
+                val before = requests.size
+                val b = async { h.repo.boxScore(g.id) }
+                runCurrent()
+                val got = b.await() as Fetch.Ok
+                asks++
+                assertEquals("the box of that Ready's read", r.fetchedAtMono, got.receivedMono)
+                assertTrue(got.value.inPlay)
+                assertEquals(onEndpoints(ChlHubFixtures.boxLiveGoalsOhl29248()), got.value.toString())
+                assertEquals("a box answer is never a request", before, requests.size)
+            }
+        }
+        assertTrue(asks >= 4)
+        assertEquals("one read on show, then one a minute", 4, requests.size)
+        // The body turns final and the board follows: the live box never answers, the final read brings the final box.
+        finalFor29248 = true
+        h.repo.show(g.copy(phase = GamePhase.FINAL))
+        val b = async { h.repo.boxScore(g.id) }
+        runCurrent()
+        settle(SportsConstants.HUB_CHL_LIVE_MS)
+        val got = b.await() as Fetch.Ok
+        assertFalse("never a box parsed in play at FINAL", got.value.inPlay)
+        assertEquals(GamePhase.FINAL, h.ready.detail.fetchedPhase)
+        assertEquals(h.ready.fetchedAtMono, got.receivedMono)
+        assertEquals("at most one extra read at the final", 5, requests.size)
+        // The final box at any age, with no request.
+        settle(10 * 60_000L)
+        val again = async { h.repo.boxScore(g.id) }
+        runCurrent()
+        assertFalse((again.await() as Fetch.Ok).value.inPlay)
+        assertEquals("the stars are in: no further read", 5, requests.size)
+    }
+
     @Test fun withTheLiveSwitchOffALiveGameMakesNoRequest() = runTest {
-        val h = harness()
+        val h = harness(chlLive = false)
         h.repo.show(game(League.OHL, "29248", GamePhase.LIVE, wallBase - 3_600_000L))
         settle(dwell + 10 * SportsConstants.HUB_CHL_LIVE_MS)
         assertEquals(DetailState.BoardOnly(GameId(League.OHL, "29248")), h.state)

@@ -131,6 +131,18 @@ internal object ChlHubTestKit {
         ChlHubUi.liveEnabled = true
         try { return block() } finally { ChlHubUi.liveEnabled = wasLive; ChlHubUi.enabled = was }
     }
+
+    /**
+     * (CHL live integration, §15.13) Runs [block] with the hub on and the live switch **off**: the kill switch's off
+     * position, stated explicitly now that the build default is on.
+     */
+    inline fun <T> liveOff(block: () -> T): T {
+        val was = ChlHubUi.enabled
+        val wasLive = ChlHubUi.liveEnabled
+        ChlHubUi.enabled = true
+        ChlHubUi.liveEnabled = false
+        try { return block() } finally { ChlHubUi.liveEnabled = wasLive; ChlHubUi.enabled = was }
+    }
 }
 
 /**
@@ -301,7 +313,7 @@ class HubLeagueUiChlTest {
         assertTrue(m.slots.all { it.action == null })
     }
 
-    @Test fun liveIsTodaysBoardPanel() {
+    @Test fun withTheLiveSwitchOffLiveIsTodaysBoardPanel() = k.liveOff {
         val g = k.liveOhl()
         val on = content(k.model(g, null, DetailKind.BOARD_ONLY))
         val off = ChlHubUi.enabled.let { ChlHubUi.enabled = false; try { content(k.model(g, null, DetailKind.BOARD_ONLY)) } finally { ChlHubUi.enabled = true } }
@@ -506,6 +518,9 @@ class HubLeagueUiChlTest {
         assertTrue(c.summary[0].oneLine)
         // The body's own flag (no score: mapper rule 4) says so too while the board still reads OT.
         assertEquals(s(R.string.sports_hub_shootout_live), content(panelOf(k.live29248(), d)).summary[0].text)
+        // (Integration) A body with no score and no periods at all says nothing about a shootout.
+        val bare = d.copy(periods = emptyList(), goals = emptyList())
+        assertTrue(content(panelOf(k.live29248(), bare)).summary.none { it.text == s(R.string.sports_hub_shootout_live) })
     }
 
     @Test fun theLatestGoalTakesTheFirstFormThatFitsAndIsSpokenInFull() = live {
@@ -534,7 +549,7 @@ class HubLeagueUiChlTest {
         assertEquals(3 to 7, NflHubUi.liveHeadline(3, 7, 10, 7, detailNewer = true))
     }
 
-    @Test fun withTheLiveSwitchOffTheHeadlineIsTheBoards() {
+    @Test fun withTheLiveSwitchOffTheHeadlineIsTheBoards() = k.liveOff {
         assertEquals(1 to 2, ChlHubUi.liveHeadline(1, 2, 1, 3, detailNewer = true))
     }
 
@@ -589,10 +604,10 @@ class HubLeagueUiChlTest {
             assertEquals(listOf("Watch from start", "Goals (8)", "Box score"), labels(m))
             assertTrue(ChlHubUi.refreezeOnPhaseChange)
         }
-        assertFalse("off: the set is kept for the visit, as before", ChlHubUi.refreezeOnPhaseChange)
+        k.liveOff { assertFalse("off: the set is kept for the visit, as before", ChlHubUi.refreezeOnPhaseChange) }
     }
 
-    @Test fun withTheLiveSwitchOffALiveDetailStillShowsTodaysBoardPanel() {
+    @Test fun withTheLiveSwitchOffALiveDetailStillShowsTodaysBoardPanel() = k.liveOff {
         val g = k.live29248().copy(extras = app.thebox.core.sports.BoardExtras(null, null, awayShots = 8, homeShots = 11))
         val withDetail = k.liveModel(g, ChlHubFixtures.liveGoalsOhl29248())
         val c = content(withDetail)

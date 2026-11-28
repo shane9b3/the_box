@@ -138,9 +138,10 @@ class GameDetailRepositoryNflTest {
         assertEquals(League.NFL, h.ready.detail.id.league)
     }
 
-    @Test fun chlStaysBoardOnly() = runTest {
+    /** (CHL live integration §15.13) A live CHL game is read now (`GameDetailRepositoryChlTest`); a postponed one never is. */
+    @Test fun aPostponedChlGameStaysBoardOnly() = runTest {
         val h = harness()
-        h.repo.show(SportsFixtures.game(id = "29187", league = League.OHL))
+        h.repo.show(SportsFixtures.game(id = "29187", league = League.OHL, phase = GamePhase.POSTPONED))
         settle(5_000)
         assertEquals(DetailState.BoardOnly(GameId(League.OHL, "29187")), h.state)
         assertTrue(h.fetcher.calls.isEmpty())

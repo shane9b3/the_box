@@ -147,8 +147,8 @@ object ChlDetailMapper {
      *    INTERMISSION; status 4/5 or `meta.final` → FINAL as before);
      * 2. [GoalItem.gameWinning] only in a FINAL body (the feed flags a provisional winner live: 29248's Hayes);
      * 3. the added shootout column (`withShootout`) only in a FINAL body;
-     * 4. [GameDetail.awayScore] / [GameDetail.homeScore] = `totalGoals` in a LIVE / INTERMISSION body without a shootout
-     *    flag, null otherwise;
+     * 4. [GameDetail.awayScore] / [GameDetail.homeScore] = `totalGoals` (integration: else the sum of `goalsByPeriod`) in
+     *    a LIVE / INTERMISSION body without a shootout flag, null otherwise;
      * 5. [BoxScore.inPlay] = the phase is not FINAL; the box's periods are those the body lists (played so far).
      * `ChlHubFixtures.live*` hold the expected results for the three live captures.
      */
@@ -456,7 +456,11 @@ private object ChlSummaryMapping {
         // C3) `meta.final` is passed as the board passes its own final flag, so a status-3 game the feed marks final is final.
         // (CHL live §15.5 rule 1) The period, the clock, `started` and the goals go in too, so a body in a break (clock 0:00,
         // no intermission flag: 29241) is INTERMISSION and a started status-3 body is LIVE, as the board reads them.
+        // (CHL live integration) A body without `totalGoals` takes the sum of its `goalsByPeriod`, so a body in play always
+        // carries a pair unless it is a shootout (the UI reads a null pair on a usable live detail as a shootout).
+        val listed = byPeriod(gs.o("goalsByPeriod"), ::label)
         val total = pair(gs, "totalGoals")
+            ?: listed.takeIf { it.isNotEmpty() }?.let { ps -> ps.sumOf { it.away } to ps.sumOf { it.home } }
         val phase = HockeyTechMapper.classify(
             status = meta.i("status"), final = meta.flag("final"), started = meta.flag("started"),
             feedPeriod = meta.i("period"), remainingS = meta.s("game_clock")?.let(HockeyTechMapper::parseClock),
@@ -467,7 +471,6 @@ private object ChlSummaryMapping {
         val inPlay = phase == GamePhase.LIVE || phase == GamePhase.INTERMISSION
 
         // (CHL live rule 3) The added shootout column only in a FINAL body; a body not final shows no SO column at all.
-        val listed = byPeriod(gs.o("goalsByPeriod"), ::label)
         val periods = if (final) withShootout(listed, shootout, gs) else listed.filter { it.label.kind != PeriodKind.SO }
         val detail = GameDetail(
             id = id,

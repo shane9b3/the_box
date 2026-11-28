@@ -5,7 +5,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -246,7 +248,7 @@ class ChlSportsTabTest {
         )
         board(live, tbd, league = League.OHL)
         show()
-        rule.onNodeWithText("Knights").assertExists()
+        rule.onNodeWithTag(sportsCardTag("1")).assert(hasText("Knights")) // the card (the live panel names the teams too)
         rule.onNodeWithText("Steelheads").assertExists()
         rule.onNodeWithText("TIME TBD").assertExists()
         // The plate shows the 4-letter code until a logo loads.
@@ -264,14 +266,14 @@ class ChlSportsTabTest {
         repo.follow(followed)
         show()
         rule.onNodeWithTag(SPORTS_REFUSED_TAG + "1", useUnmergedTree = true).assertDoesNotExist()
-        rule.onNodeWithText("Knights").assertExists()
+        rule.onNodeWithTag(sportsCardTag("1")).assert(hasText("Knights")) // the card (the live panel names the teams too)
         val text = "OHL scores stopped letting this app in. CHL scores need an app update; NHL and NFL scores still work."
         repo.followFailure.value = FailKind.REFUSED
         rule.waitForIdle()
         rule.onNodeWithTag(SPORTS_REFUSED_TAG + "1", useUnmergedTree = true).assertTextEquals(text)
         rule.onNodeWithTag(SPORTS_REFUSED_TAG + "2", useUnmergedTree = true).assertDoesNotExist()
         // (Integration review L1) The team rows give way to one matchup row, so the card still says which game it is.
-        rule.onNodeWithText("Knights").assertDoesNotExist()
+        rule.onNodeWithTag(sportsCardTag("1")).assert(!hasText("Knights"))
         rule.onNodeWithTag(SPORTS_REFUSED_MATCHUP_TAG + "1", useUnmergedTree = true).assertTextEquals("Knights · Rangers")
         rule.onNodeWithText("Frontenacs").assertExists()
         val desc = rule.onNodeWithTag(sportsCardTag("1")).fetchSemanticsNode().config[SemanticsProperties.ContentDescription].joinToString()
@@ -281,7 +283,7 @@ class ChlSportsTabTest {
         repo.followFailure.value = FailKind.TIMEOUT
         rule.waitForIdle()
         rule.onNodeWithTag(SPORTS_REFUSED_TAG + "1", useUnmergedTree = true).assertDoesNotExist()
-        rule.onNodeWithText("Knights").assertExists()
+        rule.onNodeWithTag(sportsCardTag("1")).assert(hasText("Knights")) // the card (the live panel names the teams too)
         // Stop following clears it (the fake, as the real repository, clears it on a follow change).
         repo.followFailure.value = FailKind.REFUSED
         repo.follow(null)

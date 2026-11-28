@@ -738,6 +738,27 @@ class ChlDetailMapperTest {
         assertEquals(1 to 2, decided.awayScore to decided.homeScore)
     }
 
+    /**
+     * (CHL live integration, the WP-A / WP-B seam) The UI reads a usable live detail with both scores null as a shootout,
+     * so a live body that is not a shootout always carries a pair: `totalGoals`, else the sum of `goalsByPeriod`.
+     */
+    @Test fun aLiveBodyWithoutAShootoutAlwaysCarriesItsScore() {
+        for (path in listOf(ChlHubFixtures.SUMMARY_LIVE_OHL_29246, ChlHubFixtures.SUMMARY_LIVE_GOALS_OHL_29248, ChlHubFixtures.SUMMARY_INT_OHL_29241)) {
+            val d = ChlDetailMapper.summary(ohl29246, obj(path), shotOhl)!!.first
+            assertNotNull(d.awayScore, path)
+            assertNotNull(d.homeScore, path)
+        }
+        val byPeriod = """,
+            "goalsByPeriod":{"visitor":{"1":1,"2":0},"home":{"1":2,"2":1}}"""
+        val d = ChlDetailMapper.summary(ohl29239, liveBody("""{"status":"2","started":"1","period":"2","game_clock":"00:10:00"}""", byPeriod), shotOhl)!!.first
+        assertEquals(GamePhase.LIVE, d.fetchedPhase)
+        assertEquals(1 to 3, d.awayScore to d.homeScore)
+        // With the shootout flag the pair stays null even though the periods are there.
+        val so = ChlDetailMapper.summary(ohl29239, liveBody("""{"status":"2","started":"1","period":"5","game_clock":"00:00:00","shootout":"1"}""", byPeriod), shotOhl)!!.first
+        assertNull(so.awayScore)
+        assertNull(so.homeScore)
+    }
+
     @Test fun theProvisionalWinnerIsDroppedLiveAndKeptAtTheFinal() {
         val goals = """,
             "totalGoals":{"visitor":0,"home":1},

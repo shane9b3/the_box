@@ -576,6 +576,24 @@ With `--sports --sports-nfl` (no extra flag) the panel also serves what the NFL 
   + 8 h (the app's hard expiry), and the panel logs one line when the cap shortens `--chl-timeline`. **For normal
   behaviour, run the panel between 05:00 and 21:00 league time.** (Before this fix the panel listed the next calendar
   day's wall clock under the league day's date, ~24 h in the past, so a follow expired at once.)
+- CHL live screen (docs/design/m6-chl-hub.md §15.10; the app reads it since `CHL_HUB_LIVE_ENABLED` is on): a game at
+  status 2 answers `feed=gc&tab=gamesummary` with a live body shaped like the three live captures: `goals` null until the
+  first goal, `periods` / `goalsByPeriod` / `shotsByPeriod` up to the current period only, shots and faceoff attempts
+  growing with the clock, `meta.period`, `meta.game_clock` ("00:MM:SS"; "00:00:00" in a break) and `meta.started`, the
+  segment's `penalties`, `mvps` `[null,null,null]`, lineup goalies whose seconds, shots against and saves grow, the feed's
+  provisional `game_winning` "1" on the goal that decides the lead, and a `totalShotsOn` that differs from `totalShots`.
+  Two config keys (no CLI flag, like the hub's `sports_chl_hub` / `sports_chl_detail` / `sports_chl_playoff`; set them with
+  `POST /admin/config`):
+  - `sports_chl_live`: "" (default) or one fault on every **live** `gamesummary` (finals and pre-game bodies are as
+    before): `bad_body` (a truncated JSON body: BAD_BODY, the failure text with its next step), `refused` (200 "Invalid key.": the
+    limited text, no Retry), `fail_once` (the first live read of each game after a restart is a 503: Retry, then the
+    rows), `stuck` (the featured game stays at status 2 for ever, listed 5 h before the anchor: the app's start + 4 h cap,
+    one read per 5 min). Example: `curl -X POST localhost:8080/admin/config -d '{"sports_chl_live": "stuck"}'`.
+  - `sports_chl_live_shootout` (default false): during the featured game's shootout segment the body carries
+    `meta.shootout` "1" (no live shootout has been captured, O3): the panel says "Shootout in progress." and the detail
+    has no score, so the board's shows.
+  What to watch in the log: one `gamesummary` a minute for the shown live game (two minutes in the "break" segment), none
+  with the hub closed, the app in the background or a channel tuned, and none for an open Goals or Box score sheet.
 - `tools/chl/record_live.py` records a game's seven nodes every 5 s (the S8 recorder; `--firebase` / `--feed` point it at the
   panel for a dry run, with `HOCKEYTECH_KEY=fakepanel-ohl` for the board). The S8 gate on a recording is the Kotlin
   `ChlLiveGateTest` (`tools/chl/README.md`); `pp_replay.py live <folder>` is a quick Python check only.

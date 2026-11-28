@@ -774,12 +774,14 @@ class SportsViewModelHubTest {
             assertEquals(1, detail.boxScoreCalls.size)
         }
         // Switch off: a live CHL game has no Goals slot and its (hypothetical) box never refreshes; nothing changes.
-        detail.boxScoreCalls.clear()
-        chlBoard(ChlHubTestKit.live29248())
-        val m = chlVm()
-        m.onCardFocused("29248")
-        m.enterPanel("29248")
-        assertEquals(listOf(SlotAction.FOLLOW, SlotAction.CHANNEL, null), m.actions())
+        ChlHubTestKit.liveOff {
+            detail.boxScoreCalls.clear()
+            chlBoard(ChlHubTestKit.live29248())
+            val m = chlVm()
+            m.onCardFocused("29248")
+            m.enterPanel("29248")
+            assertEquals(listOf(SlotAction.FOLLOW, SlotAction.CHANNEL, null), m.actions())
+        }
     }
 
     @Test fun leavingTheScreenStopsTheDetailAndTheBoxRefresh() = ChlHubTestKit.live {

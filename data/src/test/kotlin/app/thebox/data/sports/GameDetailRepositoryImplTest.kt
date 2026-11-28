@@ -117,9 +117,10 @@ class GameDetailRepositoryImplTest {
     // ---------------------------------------------------------------- the rest and the moves
 
     /** (NFL hub P2) The NFL now has a detail (GameDetailRepositoryNflTest); the CHL stays board-only. */
-    @Test fun chlIsBoardOnlyWithoutARequest() = runTest {
+    /** (CHL live integration §15.13) A live CHL game is read now (`GameDetailRepositoryChlTest`); a postponed one never is. */
+    @Test fun aPostponedChlGameIsBoardOnlyWithoutARequest() = runTest {
         val h = harness()
-        h.repo.show(game(id = "29187", league = League.OHL))
+        h.repo.show(game(id = "29187", league = League.OHL).copy(phase = GamePhase.POSTPONED))
         settle(5_000)
         assertEquals(DetailState.BoardOnly(GameId(League.OHL, "29187")), h.state)
         assertTrue(h.fetcher.calls.isEmpty())

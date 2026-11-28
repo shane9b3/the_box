@@ -898,8 +898,7 @@ Same host and folder as before; the league's website (behind bot protection) is 
 
 **Status:** reconciled with `docs/review/2026-11-28-chl-live-design-review.md` (go, with changes) under the lead rulings of
 2026-11-28 (§15.1).
-- Live commit 0 is built (§15.8), with `CHL_HUB_LIVE_ENABLED` still `false`.
-- WP-A and WP-B are not started.
+- Live commit 0 is built (§15.8); WP-A and WP-B are built and integrated (§15.13), and `CHL_HUB_LIVE_ENABLED` is `true`.
 - §15 supersedes §7.
 - Judged from the three live captures (`gc-gamesummary-live-ohl-29246.json`, `…-live-goals-ohl-29248.json`,
   `…-int-ohl-29241.json`) and the code at v0.1.24 (b43bf18e). No network request, emulator or adb was used.
@@ -1431,3 +1430,83 @@ Tests owed (all on the `ChlHubFixtures.live*` fakes, with `ChlHubUi.liveEnabled 
 | O8 | Goalies in net | **closed (R5):** out |
 | O9 | Box score while live | **closed (R1):** offered from the Goals sheet |
 | O10 | A live power-play marker | **closed (R5):** out |
+
+### 15.13 Integration record (2026-11-28, branch `chl-live-int`; uncommitted, the lead commits)
+
+Base: c28f6457 (commit 0) + WP-A (core, data, fake panel) + WP-B (ui), merged with no conflict. No network request,
+emulator or adb was used.
+
+**The seam, checked:**
+
+| # | Check | Finding | Change |
+|---|---|---|---|
+| S1 | WP-B reads a usable live detail with both scores null as a shootout; WP-A's rule 4 must null the pair only then | Rule 4 also left the pair null for a live body without `totalGoals`, which would have drawn "Shootout in progress." | Mapper: the pair is `totalGoals`, else the sum of `goalsByPeriod` (rule 4's KDoc updated). UI: the null-pair inference also needs periods listed, so a body with nothing at all is no shootout. Tests: `ChlDetailMapperTest.aLiveBodyWithoutAShootoutAlwaysCarriesItsScore`, the shootout case in `HubLeagueUiChlTest`. |
+| S2 | `BoxScore.inPlay` is set for any body not final, a status-1 body included; WP-B must not show a pre-game detail as live | Holds: `ChlHubUi.usable` drops a SCHEDULED/PRE detail, so the panel shows the loading form, the headline is the board's, and the Goals sheet says the list is loading and still offers the box. | Test with the real mapper on the captured status-1 body (`ChlHubRealMapperTest.aPreGameBodyOnALiveBoardIsNeverShownAsLive`). |
+| S3 | The open box's refresh: `boxScore` on each new Ready answers from the saved box with no request, read at that Ready's time, and never with an `inPlay` box at FINAL | Holds while live. **At the final it doubled every read:** with the board FINAL and the body still live, each lagging read is a new Ready, and the sheet's re-ask forced a read of its own each time. | Repository (`chlBox`): at FINAL with a live box saved and a read already back still live (`lagTries > 0`), an ask joins the lag rule's 15 s reads instead of forcing one; once those tries are spent it is `Failed` at once, with no request. Tests: `GameDetailRepositoryChlTest.anOpenLiveBoxReAskingOnEachReadyAtTheFinalNeverLoopsReads`; end to end over HTTP with the real source and mapper, `ChlHubEndToEndTest.theOpenLiveBoxRefreshPerReadyCostsNoRequestAndNeverAnswersLiveAtTheFinal` (the view model's half is `SportsViewModelHubTest`; `:ui` cannot see `:data`, so the two halves meet at the `DetailState` / `boxScore` contract, as the NFL pipeline tests do). |
+| S4 | N2: the body final before the board | The panel draws the final; the Goals sheet shows the final's rows with no "Box score so far" row, and the slots stay Follow · Channels · Goals. **Box score is not reachable in that window.** At the board's next refresh (the overlay polls every 30 s) the board turns FINAL, the slots re-freeze to the final's set (Watch from start when offered · Goals · Box score) even with focus in the panel, and the box answers from the final parse at once with no request. An open Goals sheet stays open and Back still works, so the user is never stuck. A Box score sheet already open from the live Goals sheet refreshes to the final box on the final read's Ready. | None (accepted, as N2 rules). |
+
+**The switch.** `CHL_HUB_LIVE_ENABLED = true`. This is on the lead's word, before the WHL and QMJHL live captures. Until
+they exist, R7's defaults stand: a row whose value is absent is omitted, never shown as zero. Tests that pinned "off" now
+say so explicitly:
+- data: `harness(chlLive = false)`;
+- ui: `ChlHubTestKit.liveOff`;
+- `ChlHubContractsTest` and `GameDetailRepositoryChlTest` assert the switch is on.
+- `GameDetailRepositoryImplTest` / `GameDetailRepositoryNflTest` pinned "a (live) CHL game is BoardOnly"; they now pin it
+  for a postponed CHL game (live CHL is covered in `GameDetailRepositoryChlTest`);
+- `SportsViewModelNflReviewTest` pinned "only the NFL re-freezes"; the CHL now re-freezes too (§15.3), the NHL still not.
+
+Two `ChlSportsTabTest` checks matched "Knights" anywhere on the page. The live panel now names the teams over TEAM STATS,
+so they look inside the card.
+
+**Review fixes:**
+- **`ChlHubUi.liveOn` checks the league.** `SportsScreen` asks `liveGoalsNote` for every league's Goals sheet. With the
+  switch on, a live **NHL** game's Goals sheet showed the CHL loading text. `SportsScreenTest` caught it.
+- **The read doubling at the final** (S3).
+
+**Review, no change needed:**
+- *Budget:*
+  - the cadence is 60 s / 120 s / 5 min past start + 4 h, and the cap is in `DetailPollPolicy` for poll, stale and box
+    alike;
+  - zero requests with the hub closed, tuned away, in the background or behind the gate;
+  - a card change cancels the old call;
+  - Goals and Box score sheets cost no request.
+- *Focus:*
+  - the Box score rows keep their requesters by a stable key across a refresh;
+  - the Goals sheet keeps lazy keys per goal and its existing "focused row left" refocus.
+- *Text:* every new text is 22–26 design px.
+- *Errors:* the failure texts name the league and say what to do next.
+- *Logs:* host only, unchanged.
+- *Storage and keys:* nothing is persisted (the box lives in the view model and the repository's memory), and no key or
+  keyed URL is in any file.
+- *NHL and NFL:*
+  - `liveHeadline` keeps the NHL rule;
+  - `BoxScore.inPlay` defaults to false;
+  - the refresh and the note are gated on the CHL.
+
+**Tests added:** `ChlHubRealMapperTest` (N6).
+- The three live captures go through the real mapper into the live panel, at Default and Largest: TEAM STATS values, the
+  latest goal on one line, the Periods line and Goals always offered.
+- Into the live Goals sheet: 29248's three rows with no game-winning tag, and 29246's "No goals yet". Both end with "Box
+  score so far".
+- Into the live Box score (29248 and 29241): the line score so far, with T the sum.
+- Nothing is cut anywhere. Review PNGs go to `ui/build/chl-hub/real-*live*` and `real-*int*`.
+
+**Fake panel.** README and module docstring text for `sports_chl_live` (`bad_body` / `refused` / `fail_once` / `stuck`)
+and `sports_chl_live_shootout`. They are config keys only (`POST /admin/config`), like the other hub keys.
+
+**Goldens:** none re-recorded or added. WP-B's eight CHL live entries were taken with the live override on, and are
+unchanged with the build's switch on.
+
+**Deviations accepted:**
+- The flip comes before R7's captures.
+- N2's Box score gap (S4).
+- A status-1 body's box (all zeros, `inPlay`) is what "Box score so far" shows if it is opened before the first live read.
+  It is labelled "so far" and refreshes on the next read. The repository does not refuse it, because refusing would force
+  a read on every ask.
+
+**Still open:**
+- O1–O7 (§15.12).
+- The WHL and QMJHL live captures (R7).
+- The emulator pass (§15.11).
+- Whether a live Goals sheet keeps focus on "Box score so far" when a goal posts under it. Its requesters are rebuilt on
+  the row count; the Box score sheet's are keyed, the Goals sheet's are not. Check it on the emulator.

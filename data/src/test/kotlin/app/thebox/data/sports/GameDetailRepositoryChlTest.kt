@@ -23,6 +23,7 @@ import app.thebox.core.sports.hub.GameDetail
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.TestScope
@@ -261,8 +262,9 @@ class GameDetailRepositoryChlTest {
 
     // ---------------------------------------------------------------- live, breaks, postponed (D5)
 
-    @Test fun liveBreaksAndPostponedMakeNoRequest() = runTest {
-        val h = harness()
+    /** The live switch's off position, stated explicitly (the build default is on since the live integration, §15.13). */
+    @Test fun withTheLiveSwitchOffLiveBreaksAndPostponedMakeNoRequest() = runTest {
+        val h = harness(chlLive = false)
         for (p in listOf(GamePhase.LIVE, GamePhase.INTERMISSION, GamePhase.POSTPONED)) {
             h.repo.show(ohl(p, id = "9${p.ordinal}"))
             settle(SportsConstants.HUB_NFL_PRE_MS)
@@ -273,8 +275,8 @@ class GameDetailRepositoryChlTest {
         assertEquals(0, h.fetcher.boxCalls)
     }
 
-    @Test fun aPreGameThatGoesLiveTurnsBoardOnlyAndStopsReading() = runTest {
-        val h = harness()
+    @Test fun withTheLiveSwitchOffAPreGameThatGoesLiveTurnsBoardOnlyAndStopsReading() = runTest {
+        val h = harness(chlLive = false)
         h.repo.show(ohl(GamePhase.PRE))
         settle(dwell)
         assertEquals(1, h.fetcher.calls.size)
@@ -383,7 +385,7 @@ class GameDetailRepositoryChlTest {
         assertEquals(0, h.fetcher.boxCalls)
     }
 
-    // ---------------------------------------------------------------- CHL live (§15.5, the switch on in the test only)
+    // ---------------------------------------------------------------- CHL live (§15.5; on in the build since §15.13, stated in each test)
 
     private val liveMs = SportsConstants.HUB_CHL_LIVE_MS
     private val breakMs = SportsConstants.HUB_CHL_BREAK_MS
@@ -400,8 +402,8 @@ class GameDetailRepositoryChlTest {
         return b.getCompleted()
     }
 
-    @Test fun theLiveSwitchIsOffInTheBuild() {
-        assertFalse(SportsConstants.CHL_HUB_LIVE_ENABLED)
+    @Test fun theLiveSwitchIsOnInTheBuild() {
+        assertTrue(SportsConstants.CHL_HUB_LIVE_ENABLED)
     }
 
     @Test fun liveOnTheFirstReadOnShowThenEverySixtySeconds() = runTest {
@@ -533,6 +535,45 @@ class GameDetailRepositoryChlTest {
         assertFalse(got.inPlay)
         settle(SportsConstants.HUB_CHL_STARS_WAIT_MS)
         assertEquals("the stars are in: no further read", 2, h.fetcher.calls.size)
+    }
+
+    /**
+     * (CHL live integration review) An open live Box score re-asks on each new Ready (`SportsViewModel.refreshOpenBox`).
+     * With the board FINAL and a body that stays live, each lagging read is a new Ready: the re-ask must not force a read
+     * of its own every time (a read loop at network speed). Only the first ask forces one; later asks join the lag rule's
+     * 15 s reads, and once those are spent they are answered Failed without a request.
+     */
+    @Test fun anOpenLiveBoxReAskingOnEachReadyAtTheFinalNeverLoopsReads() = runTest {
+        val h = harness(chlLive = true)
+        h.fetcher.answer = { id, _, now -> chlAnswer(id, GamePhase.LIVE, now) } // the body never turns final
+        h.repo.show(live())
+        settle(dwell)
+        settle(5_000)
+        assertEquals(1, h.fetcher.calls.size)
+        val asked = ArrayList<kotlinx.coroutines.Deferred<Fetch<BoxScore>>>()
+        var seen = (h.state as DetailState.Ready).fetchedAtMono
+        // The view model: a new Ready → boxScore again (its earlier ask is dropped, not cancelled).
+        backgroundScope.launch {
+            h.repo.detail.collect { s ->
+                if (s is DetailState.Ready && s.fetchedAtMono != seen) {
+                    seen = s.fetchedAtMono
+                    asked += backgroundScope.async { h.repo.boxScore(id46) }
+                }
+            }
+        }
+        h.repo.show(live(GamePhase.FINAL))
+        asked += backgroundScope.async { h.repo.boxScore(id46) }
+        runCurrent()
+        settle(10 * 60_000L)
+        val after = h.fetcher.calls.size - 1
+        assertTrue("reads after FINAL: $after at ${h.times}", after <= SportsConstants.HUB_NFL_PHASE_LAG_TRIES + 1)
+        assertEquals("never two reads at once", h.times.size, h.times.toSet().size)
+        // Every ask is answered (never left waiting), and never with a live box.
+        for (a in asked) {
+            assertTrue(a.isCompleted)
+            val got = a.getCompleted()
+            assertTrue("$got", got is Fetch.Failed || (got is Fetch.Ok && !got.value.inPlay))
+        }
     }
 
     @Test fun aLiveReadInFlightWhenTheBoardTurnsFinalThatComesBackLiveGetsOneFinalRead15sLater() = runTest {

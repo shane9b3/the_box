@@ -12,13 +12,13 @@ import kotlin.test.assertTrue
 
 /**
  * (CHL hub commit 0, docs/design/m6-chl-hub.md §4.2, §5) The frozen contracts: the CHL cadence's numbers, the kill
- * switches (hub on since the integration, live off), the appended members' defaults, and that the fixture fakes load and agree with the worked examples' key
+ * switches (hub on since the integration, live on since the live integration), the appended members' defaults, and that the fixture fakes load and agree with the worked examples' key
  * values. `ChlDetailMapperTest` (P1) owns the mapper's behaviour.
  */
 class ChlHubContractsTest {
-    @Test fun theHubIsOnAndLiveIsOffSinceTheIntegration() {
+    @Test fun theHubAndLiveAreOnSinceTheirIntegrations() {
         assertTrue(SportsConstants.CHL_HUB_ENABLED)
-        assertFalse(SportsConstants.CHL_HUB_LIVE_ENABLED)
+        assertTrue(SportsConstants.CHL_HUB_LIVE_ENABLED)
         assertEquals(setOf(League.QMJHL), SportsConstants.CHL_HITS_LEAGUES)
     }
 

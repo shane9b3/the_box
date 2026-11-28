@@ -69,6 +69,9 @@ Switches (config keys, also through `POST /admin/config`):
 - (CHL hub) `sports_chl_detail`: "" or one fault on every hub view: `invalid_key` ("Invalid key."), `no_such_game`
   (gc 404), `slow` (3 s), `oversize` (gc bodies over 512 KB), `goalies_fail` / `tables_fail` (503).
 - (CHL hub) `sports_chl_playoff`: the previews say `current_season.playoff` "1".
+- (CHL live) `sports_chl_live`: "" or one fault on every live `gamesummary` (LIVE_FAULTS): `bad_body`, `refused`,
+  `fail_once`, `stuck` (status 2 for ever, listed 5 h before the anchor). `sports_chl_live_shootout`: the body's
+  `meta.shootout` "1" during the featured game's shootout segment.
   Not built: the design's `chl_hub=fixtures` mode and the `pulled_goalie` switch (the traded goalie is always listed).
 
 `GET /admin/sports-chl` shows the slate and each game's state; `POST /admin/sports-chl {"restart": true}` (or

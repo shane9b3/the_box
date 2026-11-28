@@ -102,10 +102,11 @@ class SportsViewModelNflReviewTest {
     }
 
     /** The NHL (and CHL) keep their frozen set through a phase change, as before (`SportsViewModelHubTest`). */
-    @Test fun onlyTheNflReFreezes() {
+    /** (CHL live integration §15.13) The CHL re-freezes too since its live panel is on (§15.3); the NHL never. */
+    @Test fun theNflAndTheLiveChlReFreezeTheNhlDoesNot() {
         assertTrue(HubLeagues.of(LeagueGroup.NFL).refreezeOnPhaseChange)
         assertFalse(HubLeagues.of(LeagueGroup.NHL).refreezeOnPhaseChange)
-        assertFalse(HubLeagues.of(LeagueGroup.CHL).refreezeOnPhaseChange)
+        assertTrue(HubLeagues.of(LeagueGroup.CHL).refreezeOnPhaseChange)
         assertTrue(HubLeagues.of(LeagueGroup.NHL).matchupOpen(NflHubTestKit.mnfLive()))
     }
 

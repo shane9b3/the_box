@@ -5,6 +5,8 @@ import app.thebox.core.settings.UiTextScale
 import app.thebox.core.sports.GamePhase
 import app.thebox.core.sports.GameSnapshot
 import app.thebox.core.sports.League
+import app.thebox.core.sports.LeagueGroup
+import app.thebox.core.sports.group
 import app.thebox.core.sports.PeriodKind
 import app.thebox.core.sports.Side
 import app.thebox.core.sports.SportsConstants
@@ -84,8 +86,11 @@ internal object ChlHubUi : HubLeagueUi {
 
     private fun live(g: GameSnapshot) = g.phase == GamePhase.LIVE || g.phase == GamePhase.INTERMISSION
 
-    /** (§15.3) The live panel is on: both switches, and the board's phase in play or in a break. */
-    internal fun liveOn(g: GameSnapshot) = enabled && liveEnabled && live(g)
+    /**
+     * (§15.3) The live panel is on: a CHL game, both switches, and the board's phase in play or in a break. (Integration)
+     * The league is checked here because `SportsScreen` asks [liveGoalsNote] for every league's Goals sheet.
+     */
+    internal fun liveOn(g: GameSnapshot) = enabled && liveEnabled && g.id.league.group == LeagueGroup.CHL && live(g)
 
     /**
      * (§15.3) A usable detail for a live board: fetched LIVE, INTERMISSION or FINAL. A pre-game detail still cached from
@@ -291,7 +296,9 @@ internal object ChlHubUi : HubLeagueUi {
             return SummarySpec(out)
         }
         val sep = res.getString(R.string.sports_hub_summary_sep)
-        val shootout = g.periodKind == PeriodKind.SO || (d.awayScore == null && d.homeScore == null)
+        // (Integration) The mapper fills the pair from `totalGoals`, else from `goalsByPeriod`: a null pair with periods
+        // listed is the body's shootout flag; a body with neither (nothing known) is no shootout.
+        val shootout = g.periodKind == PeriodKind.SO || (d.awayScore == null && d.homeScore == null && d.periods.isNotEmpty())
         if (shootout) out += SummaryLine("", res.getString(R.string.sports_hub_shootout_live), oneLine = true)
         else d.goals.lastOrNull()?.let { out += latestGoalLine(res, it, measure) }
         val periods = d.periods.filter { it.label.kind != PeriodKind.SO }

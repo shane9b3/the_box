@@ -518,6 +518,14 @@ class GameDetailRepositoryImpl internal constructor(
             answer.complete(Fetch.Failed(lastFailKind ?: FailKind.HTTP_OTHER, retryAfterS, now))
             return
         }
+        // (Integration review) FINAL with a live box saved and a read already back still live: the lag rule's 15 s reads
+        // are scheduled, so an open sheet re-asking on each Ready joins them instead of forcing a read of its own each
+        // time (which doubled every read at the final); once those tries are spent, `Failed` at once, never a request.
+        if (phase == GamePhase.FINAL && lagTries > 0 && boxSlot?.first == key(game.id)) {
+            if (lagTries >= SportsConstants.HUB_NFL_PHASE_LAG_TRIES) answer.complete(Fetch.Failed(FailKind.HTTP_OTHER, null, now))
+            else boxWaiters += answer
+            return
+        }
         awaitBox(answer)
     }
 

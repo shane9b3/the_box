@@ -991,11 +991,12 @@ object SportsConstants {
     /**
      * (CHL live screen, docs/design/m6-chl-hub.md §15) The live step's build-time kill switch: true = a CHL game in play or
      * in a break reads `gamesummary` (`DetailCadence.CHL`) and the panel shows the live rows, summary and the Goals sheet
-     * with its Box score row. False = today's board-only live panel and no live detail request. Live commit 0 keeps it
-     * false; the integration of WP-A and WP-B sets it true once the WHL and QMJHL live captures exist (§15 R7). `:data`
+     * with its Box score row. False = today's board-only live panel and no live detail request. Live commit 0 kept it
+     * false; the integration of WP-A and WP-B (§15.13) set it true on the lead's word, before the WHL and QMJHL live
+     * captures (§15 R7: until they exist a row whose value is absent is omitted, never shown as zero). `:data`
      * (`GameDetailRepositoryImpl`) and `:ui` (`ChlHubUi.liveEnabled`) both read this one constant.
      */
-    const val CHL_HUB_LIVE_ENABLED = false
+    const val CHL_HUB_LIVE_ENABLED = true
     /** (CHL live §15.4) A CHL game in play: the `gamesummary` re-read interval (our cadence; no `max-age` is assumed live). */
     const val HUB_CHL_LIVE_MS = 60_000L
     /** (CHL live §15.4) A CHL game in an intermission (the board's phase): the re-read interval. */
