@@ -1807,3 +1807,10 @@ d2ae27374d3797bb5d64f4c9124e8aef91906aed9559ccfd8967834cb5456ed6  sports-tab/chl
 # 2026-11-27 (CHL hub fix pass): 3 CHL sheets re-recorded: chl-box-final-ohl (the hockey line score aligned to the table's
 #   right edge, sans header words), chl-goals-final-ohl and chl-matchup-qmjhl (the focused row's empty headshot disc drawn
 #   dark so it stays visible). Each PNG looked at. Every NHL, NFL, Stacked and other CHL hash is unchanged.
+# 2026-11-28 (owner report: same-colour logos on the matchup art): 2 new entries sports-tab/hub-matchup-outline-*.png
+#   (LogoOutlineTest: an OHL matchup art with synthetic logos; "same": a Petes-like maroon logo on the PBO half and a
+#   navy-rimmed badge on the BRAM half, both outlined; "mixed": the maroon one outlined and a white disc on the BRAM half
+#   left as before). Each PNG looked at before recording; two runs hashed equal. Every existing hash is unchanged
+#   (sportsHashGate: all equal before these lines were added).
+c32659d006df1ffb0bba7d9a8ccd81e7fe263888cd095b956acf064538985dfa  sports-tab/hub-matchup-outline-same.png
+1821283575078d9407aeb55792067b29dfabb648c3239b8f79e80fd4d0f0f575  sports-tab/hub-matchup-outline-mixed.png

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,7 +32,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -330,6 +333,12 @@ internal fun HubLogo(
     team: TeamLine, league: League, wDp: Int, hDp: Int, modifier: Modifier = Modifier, align: Alignment = Alignment.CenterStart,
     /** (NFL hub P3) The code's ink until the logo loads (a focused sheet row is light). */
     codeColor: androidx.compose.ui.graphics.Color = GuideUi.Fg60,
+    /**
+     * (Owner report 2026-11-28) The opaque colour the logo sits on (the matchup art's half). When set, a logo whose edge
+     * vanishes into it gets [LogoOutline]'s outline, computed once off the main thread and cached; a logo that contrasts
+     * draws exactly as without it. Null (the cards, the sheets) = no check.
+     */
+    backdrop: Color? = null,
 ) {
     val loader = LocalShellImageLoader.current
     val context = LocalContext.current
@@ -353,11 +362,48 @@ internal fun HubLogo(
         if (bmp != null) CardLogoCache.put(url, w, h, bmp) else if (chl) failedLogoTtlMs(outcome)?.let { CardLogoCache.markFailed(url, ttlMs = it) }
         value = bmp
     }
+    val bg = backdrop?.toArgb()
+    val radius = LogoOutline.radiusPx(density)
+    val outlined by produceState(
+        if (url != null && bg != null) OutlineCache.get(url, w, h, bg, radius) else null, logo, url, bg, radius,
+    ) {
+        val base = logo
+        if (url == null || bg == null || base == null) { value = null; return@produceState }
+        OutlineCache.get(url, w, h, bg, radius)?.let { value = it; return@produceState }
+        val made = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val src = base.asAndroidBitmap()
+            val out = LogoOutline.forBackdrop(src, bg, radius)
+            if (out === src) OutlinedLogo(base, 0) else OutlinedLogo(out.asImageBitmap(), radius)
+        }
+        OutlineCache.put(url, w, h, bg, radius, made)
+        value = made
+    }
     Box(modifier.size(wDp.dp, hDp.dp), contentAlignment = align) {
         val img = logo
+        val ring = outlined?.takeIf { it.padPx > 0 && img != null }
         if (img == null) Line(team.abbrev, GuideUi.sans(22, FontWeight.SemiBold, codeColor))
-        else Image(img, contentDescription = null, contentScale = ContentScale.Fit, alignment = align, modifier = Modifier.size(wDp.dp, hDp.dp))
+        else if (ring == null) Image(img, contentDescription = null, contentScale = ContentScale.Fit, alignment = align, modifier = Modifier.size(wDp.dp, hDp.dp))
+        else {
+            // The outlined bitmap is the trimmed logo padded by the ring on each side: drawn 1 : 1 in a box that much larger
+            // than the slot, centred on it (it overhangs the slot by the ring's width; nothing clips it).
+            val pad = ring.padPx * 2
+            Image(
+                ring.image, contentDescription = null, contentScale = ContentScale.None, alignment = align,
+                modifier = Modifier.requiredSize(((w + pad) / density).dp, ((h + pad) / density).dp),
+            )
+        }
     }
+}
+
+/** A logo as drawn on a backdrop: [image] with [padPx] of outline on each side (0 = the logo itself, no outline). */
+internal class OutlinedLogo(val image: ImageBitmap, val padPx: Int)
+
+/** (Owner report 2026-11-28) [HubLogo]'s outline results by URL, slot, backdrop and ring width: about two per game shown. */
+internal object OutlineCache {
+    private val lru = android.util.LruCache<String, OutlinedLogo>(32)
+    private fun key(url: String, w: Int, h: Int, bg: Int, r: Int) = "$url@${w}x$h#${Integer.toHexString(bg)}r$r"
+    fun get(url: String, w: Int, h: Int, bg: Int, r: Int): OutlinedLogo? = lru.get(key(url, w, h, bg, r))
+    fun put(url: String, w: Int, h: Int, bg: Int, r: Int, v: OutlinedLogo) { lru.put(key(url, w, h, bg, r), v) }
 }
 
 /**

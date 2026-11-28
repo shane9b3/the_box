@@ -39,7 +39,8 @@ import app.thebox.ui.guide.screen.Line
  * (Sports Hub WP-4, docs/design/m6-sports-hub.md §1.3) The matchup art: the area split on a 12 degree diagonal into the two
  * teams' primary colours (each darkened until white text has 4.5 : 1), the logos 120 px (88 below a 160 px area) centred in
  * their halves, and a centre disc (`#0B0E14`) with [centreTop] over [centreBottom]. [caption] (the venue, 22/500) sits at the
- * bottom. Static brushes only: no blur, no graphics layer. [centreTop] null draws no disc (under a poster, whose play disc
+ * bottom. Static brushes only: no blur, no graphics layer. A logo whose edge vanishes into its half gets a thin outline
+ * ([LogoOutline], owner report 2026-11-28). [centreTop] null draws no disc (under a poster, whose play disc
  * takes the centre).
  */
 @Composable
@@ -99,9 +100,10 @@ internal fun MatchupArt(
                 Modifier.fillMaxSize().padding(top = topReserveDp.dp, bottom = maxOf(bottomReserveDp, ownCaption).dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { HubLogo(away, league, logo, logo, Modifier.testTag(HUB_ART_LOGO_TAG + "away"), align = Alignment.Center) }
+                // (Owner report 2026-11-28) Each logo knows its half, so one that vanishes into it gets an outline.
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { HubLogo(away, league, logo, logo, Modifier.testTag(HUB_ART_LOGO_TAG + "away"), align = Alignment.Center, backdrop = left) }
                 if (centreW > 0) androidx.compose.foundation.layout.Spacer(Modifier.width(centreW.dp))
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { HubLogo(home, league, logo, logo, Modifier.testTag(HUB_ART_LOGO_TAG + "home"), align = Alignment.Center) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { HubLogo(home, league, logo, logo, Modifier.testTag(HUB_ART_LOGO_TAG + "home"), align = Alignment.Center, backdrop = right) }
             }
         }
         // (Review M4) The disc and the caption never overlap: the disc is centred in the room above the caption; when the
