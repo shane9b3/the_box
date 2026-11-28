@@ -89,6 +89,48 @@ internal object ChlHubTestKit {
         ChlHubUi.enabled = true
         try { return block() } finally { ChlHubUi.enabled = was }
     }
+
+    // ------------------------------------------------------------------ (CHL live WP-B, §15) the three live captures' boards
+
+    /** Half an hour after the start: the live games' `nowMs`. */
+    const val LIVE_NOW = START + 1_800_000L
+
+    private fun liveGame(league: League, id: String, away: app.thebox.core.sports.TeamLine, home: app.thebox.core.sports.TeamLine, clock: GameClock, phase: GamePhase = GamePhase.LIVE, periodKind: PeriodKind = PeriodKind.REG) =
+        SportsFixtures.chlGame(league = league, id = id, phase = phase, away = away, home = home, period = 1, periodKind = periodKind, clock = clock, dayKey = "2026-11-26", startUtcMs = START)
+
+    /** OHL 29246 NIAG @ LDN, 1st 16:43 left, 0–0 (the board). */
+    fun live29246() = liveGame(League.OHL, "29246", t(League.OHL, "NIAG", "Niagara IceDogs", 0, 20), t(League.OHL, "LDN", "London Knights", 0, 14), GameClock(1003, running = true, inIntermission = false))
+    /** OHL 29248 OSH @ SOO, 1st 3:55 left; the board's score [a]–[h] (the capture's 1–2). */
+    fun live29248(a: Int = 1, h: Int = 2) = liveGame(League.OHL, "29248", t(League.OHL, "OSH", "Oshawa Generals", a, 12), t(League.OHL, "SOO", "Soo Greyhounds", h, 16), GameClock(235, running = true, inIntermission = false))
+    /** OHL 29241 NB @ BRAM in the 1st intermission, 0–0. */
+    fun int29241() = liveGame(League.OHL, "29241", t(League.OHL, "NB", "North Bay Battalion", 0, 30), t(League.OHL, "BRAM", "Brampton Steelheads", 0, 31), GameClock(0, running = false, inIntermission = true), phase = GamePhase.INTERMISSION)
+    /** A QMJHL game in play (CHI @ NFL, 1–2), for the Hits row. */
+    fun liveQmjhl() = liveGame(League.QMJHL, "32999", t(League.QMJHL, "CHI", "Chicoutimi Saguenéens", 1, 10), t(League.QMJHL, "NFL", "Newfoundland Regiment", 2, 2), GameClock(235, running = true, inIntermission = false))
+    /** A WHL game in play (CGY @ MH, 0–0). */
+    fun liveWhl() = liveGame(League.WHL, "1023399", t(League.WHL, "CGY", "Calgary Hitmen", 0, 202), t(League.WHL, "MH", "Medicine Hat Tigers", 0, 206), GameClock(1003, running = true, inIntermission = false))
+
+    /** 29248's live detail as a QMJHL body with Hits 12–9 (no QMJHL live capture yet, R7: the row only when present). */
+    fun liveQmjhlDetail(): GameDetail = ChlHubFixtures.liveGoalsOhl29248().let { d ->
+        d.copy(id = app.thebox.core.sports.GameId(League.QMJHL, "32999"), gameStats = d.gameStats + app.thebox.core.sports.hub.StatRow(app.thebox.core.sports.hub.StatKind.HITS, app.thebox.core.sports.hub.StatValue.Count(12), app.thebox.core.sports.hub.StatValue.Count(9)), venue = "Centre Georges-Vézina")
+    }
+
+    /** 29246's live detail as a WHL body without faceoffs (an untracked value is omitted, never shown as zero). */
+    fun liveWhlDetail(): GameDetail = ChlHubFixtures.liveOhl29246().let { d ->
+        d.copy(id = app.thebox.core.sports.GameId(League.WHL, "1023399"), gameStats = d.gameStats.filter { it.kind != app.thebox.core.sports.hub.StatKind.FACEOFF_PCT })
+    }
+
+    /** A live panel model: [now] half an hour in. */
+    fun liveModel(g: GameSnapshot, d: GameDetail?, kind: DetailKind = if (d != null) DetailKind.READY else DetailKind.LOADING, failure: FailKind? = null, match: MatchState = MatchState.Done(listOf(channel))) =
+        model(g, d, kind, failure, now = LIVE_NOW, match = match)
+
+    /** Runs [block] with both switches on (`ChlHubUi.liveEnabled` through its test-only override). */
+    inline fun <T> live(block: () -> T): T {
+        val was = ChlHubUi.enabled
+        val wasLive = ChlHubUi.liveEnabled
+        ChlHubUi.enabled = true
+        ChlHubUi.liveEnabled = true
+        try { return block() } finally { ChlHubUi.liveEnabled = wasLive; ChlHubUi.enabled = was }
+    }
 }
 
 /**
@@ -345,6 +387,223 @@ class HubLeagueUiChlTest {
             .lines.first { it.label == s(R.string.sports_hub_summary_points_leaders_season) }
         val sep = s(R.string.sports_hub_summary_sep)
         assertEquals(line.label + sep + "Van Der Berg ${p.away!!.value}" + sep + "Smith ${p.home!!.value}", line.text)
+    }
+
+    // ================================================================== (CHL live WP-B, docs/design/m6-chl-hub.md §15.3, §15.4)
+
+    private fun live(m: () -> Unit) = k.live(m)
+    private fun panelOf(g: GameSnapshot, d: GameDetail?, kind: DetailKind = if (d != null) DetailKind.READY else DetailKind.LOADING, failure: FailKind? = null) =
+        k.liveModel(g, d, kind, failure)
+
+    @Test fun live29248ShowsTeamStatsTheLatestGoalAndThePeriods() = live {
+        val m = panelOf(k.live29248(), ChlHubFixtures.liveGoalsOhl29248())
+        val c = content(m)
+        assertEquals(s(R.string.sports_hub_stats_team), c.headerCentre)
+        assertEquals(listOf("Shots on goal", "Power play", "Faceoff %", "Penalty minutes"), c.rows.map { it.label })
+        assertEquals(listOf("8", "0/1", "61.1%", "2"), c.rows.map { it.away })
+        assertEquals(listOf("11", "1/1", "38.9%", "2"), c.rows.map { it.home })
+        assertFalse(c.loading); assertNull(c.error); assertNull(c.note); assertNull(c.moreSoon)
+        assertEquals(listOf("Latest goal · Hayes (12th) from Fitzgerald and Daley Jr, 1st period 16:05.", "Periods · 1st 1–2"), c.summary.map { it.text })
+        assertTrue("line 1 is one line", c.summary[0].oneLine)
+        assertEquals("GFL Memorial Gardens", (c.media as MediaSpec.Art).caption)
+        assertEquals(listOf("Follow", "Channels (1)", "Goals (3)"), labels(m))
+        assertTrue(m.slots.all { it.usable })
+        // No power-play countdown row and no goalies in net (L4, R5).
+        assertFalse(c.rows.any { it.label == s(R.string.sports_hub_stat_power_play) && it.away.contains(":") })
+    }
+
+    @Test fun live29246WithoutGoalsHasThePeriodsLineAloneAndGoalsStillEnabled() = live {
+        val m = panelOf(k.live29246(), ChlHubFixtures.liveOhl29246())
+        val c = content(m)
+        assertEquals(listOf("3", "0/0", "20.0%", "0"), c.rows.map { it.away })
+        assertEquals(listOf("0", "0/0", "80.0%", "0"), c.rows.map { it.home })
+        assertEquals(listOf("Periods · 1st 0–0"), c.summary.map { it.text })
+        assertEquals("Canada Life Place", (c.media as MediaSpec.Art).caption)
+        assertEquals(listOf("Follow", "Channels (1)", "Goals"), labels(m))
+        assertEquals(SlotAction.GOALS, m.slots[2].action)
+        assertTrue("Goals is enabled at 0 goals (R1)", m.slots[2].usable)
+        assertEquals(listOf<String?>(null, null, null), ChlHubUi.slotReasons(res, m, m.slots))
+    }
+
+    @Test fun theIntermission29241HasTheSameRowsAndSlots() = live {
+        val m = panelOf(k.int29241(), ChlHubFixtures.intOhl29241())
+        val c = content(m)
+        assertEquals(listOf("8", "0/2", "37.5%", "2"), c.rows.map { it.away })
+        assertEquals(listOf("7", "0/1", "62.5%", "4"), c.rows.map { it.home })
+        assertEquals(listOf("Periods · 1st 0–0"), c.summary.map { it.text })
+        assertEquals("CAA Centre", (c.media as MediaSpec.Art).caption)
+        assertEquals(listOf(SlotAction.FOLLOW, SlotAction.CHANNEL, SlotAction.GOALS), m.slots.map { it.action })
+        assertTrue(m.slots[2].usable)
+    }
+
+    @Test fun theQmjhlHasHitsAndAWhlBodyWithoutFaceoffsOmitsTheRow() = live {
+        val q = content(panelOf(k.liveQmjhl(), k.liveQmjhlDetail()))
+        assertEquals(listOf("Shots on goal", "Power play", "Faceoff %", "Penalty minutes", "Hits"), q.rows.map { it.label })
+        assertEquals("12" to "9", q.rows.last().away to q.rows.last().home)
+        val w = content(panelOf(k.liveWhl(), k.liveWhlDetail()))
+        assertEquals("no Faceoff % row, never 0", listOf("Shots on goal", "Power play", "Penalty minutes"), w.rows.map { it.label })
+    }
+
+    @Test fun loadingShowsTheBoardShotsOrTheBlankRows() = live {
+        val blank = content(panelOf(k.live29246(), null))
+        assertTrue(blank.loading)
+        assertEquals(listOf("Shots on goal", "Power play", "Faceoff %", "Penalty minutes"), blank.rows.map { it.label })
+        assertTrue(blank.rows.all { it.away == "–" && it.home == "–" })
+        assertTrue(blank.summary.isEmpty())
+        val boarded = k.live29246().copy(extras = app.thebox.core.sports.BoardExtras(null, null, awayShots = 3, homeShots = 0))
+        val shots = content(panelOf(boarded, null))
+        assertEquals(listOf("Shots"), shots.rows.map { it.label })
+        assertTrue(shots.summary.isEmpty())
+        // A pre-game detail still cached from before puck drop is no live detail: the loading form, and Goals still usable.
+        val cached = panelOf(k.live29246(), ChlHubFixtures.preOhl29246())
+        val cc = content(cached)
+        assertTrue(cc.loading)
+        assertEquals(4, cc.rows.size)
+        assertTrue(cc.summary.isEmpty())
+        assertTrue(cached.slots[2].usable)
+        assertEquals(listOf(ScoringRow.Info(s(R.string.sports_hub_reason_goals_loading_chl, "OHL")), ScoringRow.BoxScoreLink(s(R.string.sports_hub_row_box_score_live))),
+            ChlHubUi.scoringRows(res, k.live29246(), ChlHubFixtures.preOhl29246(), emptyMap(), emptyList(), 0L, true))
+    }
+
+    @Test fun aFailureWithNothingCachedSaysWhyAndPutsRetryFirst() = live {
+        val m = panelOf(k.live29248(), null, DetailKind.FAILED, FailKind.TIMEOUT)
+        assertEquals(listOf(SlotAction.RETRY, SlotAction.CHANNEL, SlotAction.GOALS), m.slots.map { it.action })
+        assertTrue("Goals still opens the sheet, which says why", m.slots[2].usable)
+        val c = content(m)
+        assertTrue(c.rows.isEmpty())
+        assertEquals(s(R.string.sports_hub_error_detail_retry_chl, "OHL"), c.error)
+        // With the board's Shots row: the row stays and the failure is the summary.
+        val boarded = k.live29248().copy(extras = app.thebox.core.sports.BoardExtras(null, null, awayShots = 8, homeShots = 11))
+        val b = content(panelOf(boarded, null, DetailKind.FAILED, FailKind.TIMEOUT))
+        assertEquals(listOf("Shots"), b.rows.map { it.label })
+        assertNull(b.error)
+        assertEquals(s(R.string.sports_hub_error_detail_retry_chl, "OHL"), b.summary[0].text)
+        // Refused: the limited text, no Retry.
+        val refused = panelOf(k.live29248(), null, DetailKind.FAILED, FailKind.REFUSED)
+        assertEquals(SlotAction.FOLLOW, refused.slots[0].action)
+        assertEquals(s(R.string.sports_hub_error_detail_limited_chl, "OHL"), content(refused).error)
+        assertEquals(s(R.string.sports_hub_reason_goals_failed_chl, "OHL"), ChlHubUi.liveGoalsNote(res, k.live29248(), failed = true))
+        assertEquals(s(R.string.sports_hub_reason_goals_loading_chl, "OHL"), ChlHubUi.liveGoalsNote(res, k.live29248(), failed = false))
+    }
+
+    @Test fun aFailureWithACachedLiveDetailKeepsItsRowsWithTheStatsFromNote() = live {
+        val g = k.live29248()
+        val d = ChlHubFixtures.liveGoalsOhl29248()
+        val at = k.LIVE_NOW - 300_000L
+        val base = HubPanelModel(g, detail = d, detailKind = DetailKind.READY, failing = true, statsAtMs = at, nowMs = k.LIVE_NOW, match = MatchState.Done(listOf(k.channel)), imminent = true)
+        val m = base.copy(slots = HubSlots.default(HubSlots.Ctx(g, false, d, null, base.match, false, k.LIVE_NOW)))
+        val c = content(m)
+        assertEquals(listOf("8", "0/1", "61.1%", "2"), c.rows.map { it.away })
+        assertEquals(s(R.string.sports_hub_stats_from, SportsText.startTime(at, false, Locale.US)), c.note)
+        assertEquals("Periods · 1st 1–2", c.summary[1].text)
+    }
+
+    @Test fun aShootoutInProgressIsOneLineAndThePeriodsHaveNoSoColumn() = live {
+        val d = ChlHubFixtures.liveGoalsOhl29248().let { it.copy(awayScore = null, homeScore = null, periods = it.periods + app.thebox.core.sports.hub.PeriodScore(app.thebox.core.sports.PeriodLabel(PeriodKind.SO, 1), 0, 0)) }
+        val so = k.live29248().copy(periodKind = PeriodKind.SO)
+        val c = content(panelOf(so, d))
+        assertEquals(listOf(s(R.string.sports_hub_shootout_live), "Periods · 1st 1–2"), c.summary.map { it.text })
+        assertTrue(c.summary[0].oneLine)
+        // The body's own flag (no score: mapper rule 4) says so too while the board still reads OT.
+        assertEquals(s(R.string.sports_hub_shootout_live), content(panelOf(k.live29248(), d)).summary[0].text)
+    }
+
+    @Test fun theLatestGoalTakesTheFirstFormThatFitsAndIsSpokenInFull() = live {
+        val hayes = ChlHubFixtures.liveGoalsOhl29248().goals.last()
+        val full = "Latest goal · Hayes (12th) from Fitzgerald and Daley Jr, 1st period 16:05."
+        assertEquals(full, ChlHubUi.latestGoalLine(res, hayes, wide).text)
+        // A line that only fits without "goal" and the ordinal: the short assisted form, spoken as the sentence.
+        val narrow: Measure = { t, _, _ -> if (t.contains("period")) 1000f else 10f }
+        val short = ChlHubUi.latestGoalLine(res, hayes, narrow)
+        assertEquals("Latest · Hayes (12) from Fitzgerald and Daley Jr, 1st 16:05", short.text)
+        assertEquals(full, short.desc)
+        val tiny: Measure = { t, _, _ -> if (t.contains("from") || t.contains("period")) 1000f else 10f }
+        assertEquals("Latest · Hayes (12), 1st 16:05", ChlHubUi.latestGoalLine(res, hayes, tiny).text)
+    }
+
+    @Test fun theHeadlineIsThePairWithMoreGoalsBothWaysAndTheBoardsOnATie() = live {
+        assertEquals("detail ahead", 1 to 3, ChlHubUi.liveHeadline(1, 2, 1, 3, detailNewer = false))
+        assertEquals("board ahead: a cached body never moves it back", 1 to 3, ChlHubUi.liveHeadline(1, 3, 1, 2, detailNewer = true))
+        assertEquals("equal totals: the board's", 1 to 2, ChlHubUi.liveHeadline(1, 2, 2, 1, detailNewer = true))
+        assertEquals("no detail pair: the board's", 1 to 2, ChlHubUi.liveHeadline(1, 2, null, null, detailNewer = true))
+        assertEquals("no board pair: the detail's", 0 to 1, ChlHubUi.liveHeadline(null, null, 0, 1, detailNewer = false))
+        // The NHL keeps the receive-time rule; the NFL detail carries no score.
+        assertEquals(1 to 3, NhlHubUi.liveHeadline(1, 2, 1, 3, detailNewer = true))
+        assertEquals(1 to 2, NhlHubUi.liveHeadline(1, 2, 1, 3, detailNewer = false))
+        assertEquals("the NHL's newer detail wins even when lower", 1 to 2, NhlHubUi.liveHeadline(1, 3, 1, 2, detailNewer = true))
+        assertEquals(3 to 7, NflHubUi.liveHeadline(3, 7, 10, 7, detailNewer = true))
+    }
+
+    @Test fun withTheLiveSwitchOffTheHeadlineIsTheBoards() {
+        assertEquals(1 to 2, ChlHubUi.liveHeadline(1, 2, 1, 3, detailNewer = true))
+    }
+
+    @Test fun theLiveGoalsSheetHasNoGameWinningTagAndEndsWithTheBoxScoreRow() = live {
+        // The feed's provisional flag is ignored even when a body still carries it (L5).
+        val d = ChlHubFixtures.liveGoalsOhl29248().let { it.copy(goals = it.goals.mapIndexed { i, g -> if (i == 2) g.copy(gameWinning = true) else g }) }
+        val rows = ChlHubUi.scoringRows(res, k.live29248(), d, emptyMap(), listOf(k.catchUp), 0L, true)
+        val events = rows.filterIsInstance<ScoringRow.Event>()
+        assertEquals(listOf("A. Milojevic (4)", "H. Franssen (5)", "T. Hayes (12) · PP"), events.map { it.line1 })
+        assertEquals(
+            listOf("1st 2:27 · SOO leads 1–0 · Kaczynski, Licastro", "1st 9:31 · Tied 1–1 · Timmerman, Costello", "1st 16:05 · SOO leads 2–1 · Fitzgerald, Daley Jr"),
+            events.map { it.line2 },
+        )
+        assertTrue(events.all { it.noVideo })
+        assertEquals("no catch-up rows live", ScoringRow.BoxScoreLink("Box score so far"), rows.last())
+        assertEquals(4, rows.size)
+        assertTrue(rows.last().focusable)
+        assertEquals("live: focus on the latest goal", 2, scoringInitialRow(rows, null, final = false))
+        // No goal yet: the line, then the box row (which takes focus).
+        val none = ChlHubUi.scoringRows(res, k.live29246(), ChlHubFixtures.liveOhl29246(), emptyMap(), emptyList(), 0L, true)
+        assertEquals(listOf(ScoringRow.Info("No goals yet. Goals show here as the OHL posts them."), ScoringRow.BoxScoreLink("Box score so far")), none)
+        assertEquals(1, scoringInitialRow(none, null, final = false))
+        // No detail at all: the sheet's note says why; the box row is still there.
+        assertEquals(listOf(ScoringRow.BoxScoreLink("Box score so far")), ChlHubUi.scoringRows(res, k.live29248(), null, emptyMap(), emptyList(), 0L, true))
+    }
+
+    @Test fun aFinalDetailOnALiveBoardIsDrawnAsTheFinal() = live {
+        val g = k.liveOhl() // 29239 still live on the board
+        val m = panelOf(g, ChlHubFixtures.finalOhl29239())
+        val c = content(m)
+        assertEquals(listOf("38", "2/4", "53.2%", "6"), c.rows.map { it.away })
+        assertEquals(listOf("Game-winning goal · Dietsch (2nd) from Houben, 3rd period 10:53.", "Stars: Manza, Bowes, Dietsch"), c.summary.map { it.text })
+        assertEquals("Sadlon Arena · Attendance 2,801", (c.media as MediaSpec.Art).caption)
+        // The slots stay the live set until the board turns final.
+        assertEquals(listOf("Follow", "Channels (1)", "Goals (8)"), labels(m))
+        // The Goals sheet: the final's rows with the game-winning tag, no box row.
+        val rows = ChlHubUi.scoringRows(res, g, ChlHubFixtures.finalOhl29239(), emptyMap(), listOf(k.catchUp), 0L, true)
+        assertEquals("K. Dietsch (2) · Game-winning goal", rows.filterIsInstance<ScoringRow.Event>()[6].line1)
+        assertFalse(rows.any { it is ScoringRow.BoxScoreLink || it is ScoringRow.CatchUp })
+    }
+
+    @Test fun theFinalSlotsAndRowsAreUnchangedWithTheLiveSwitchOn() {
+        val off = content(k.model(k.finalOhl(), ChlHubFixtures.finalOhl29239()))
+        val offLabels = labels(k.model(k.finalOhl(), ChlHubFixtures.finalOhl29239()))
+        live {
+            val m = k.model(k.finalOhl(), ChlHubFixtures.finalOhl29239())
+            val on = content(m)
+            assertEquals(off.rows, on.rows)
+            assertEquals(off.summary, on.summary)
+            assertEquals(off.media, on.media)
+            assertEquals(offLabels, labels(m))
+            assertEquals(listOf("Watch from start", "Goals (8)", "Box score"), labels(m))
+            assertTrue(ChlHubUi.refreezeOnPhaseChange)
+        }
+        assertFalse("off: the set is kept for the visit, as before", ChlHubUi.refreezeOnPhaseChange)
+    }
+
+    @Test fun withTheLiveSwitchOffALiveDetailStillShowsTodaysBoardPanel() {
+        val g = k.live29248().copy(extras = app.thebox.core.sports.BoardExtras(null, null, awayShots = 8, homeShots = 11))
+        val withDetail = k.liveModel(g, ChlHubFixtures.liveGoalsOhl29248())
+        val c = content(withDetail)
+        val boardOnly = content(k.liveModel(g, null, DetailKind.BOARD_ONLY))
+        assertEquals(boardOnly.rows, c.rows)
+        assertEquals(boardOnly.summary, c.summary)
+        assertEquals(listOf("Shots"), c.rows.map { it.label })
+        assertTrue(c.summary.isEmpty())
+        assertEquals(listOf("Follow", "Channels (1)", ""), labels(withDetail))
+        assertNull(ChlHubUi.liveGoalsNote(res, g, failed = false))
+        assertFalse(ChlHubUi.scoringRows(res, g, ChlHubFixtures.liveGoalsOhl29248(), emptyMap(), emptyList(), 0L, true).any { it is ScoringRow.BoxScoreLink })
     }
 
     @Test fun theBoxErrorNamesTheLeague() {

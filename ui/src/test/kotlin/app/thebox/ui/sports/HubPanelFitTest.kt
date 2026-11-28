@@ -290,6 +290,43 @@ class HubPanelFitTest {
         assertTrue(ot.plan.mediaH >= HubPanelPlan.ART_FLOOR)
     }
 
+    /**
+     * (CHL live WP-B, §15.3) Every live panel (the three captures, the QMJHL with Hits, loading, failed) keeps its media
+     * floor at every size with its rows inside the 664 px row, and the latest goal is one line that fits the line at
+     * Default and Largest; a shortened line is spoken as the full sentence.
+     */
+    @Test fun everyLiveChlPanelFitsAndTheLatestGoalIsOneLine() = ChlHubTestKit.live {
+        val k = ChlHubTestKit
+        val fx = app.thebox.core.sports.hub.ChlHubFixtures
+        val models = listOf(
+            k.liveModel(k.live29248(), fx.liveGoalsOhl29248()), k.liveModel(k.live29246(), fx.liveOhl29246()), k.liveModel(k.int29241(), fx.intOhl29241()),
+            k.liveModel(k.liveQmjhl(), k.liveQmjhlDetail()), k.liveModel(k.liveWhl(), k.liveWhlDetail()),
+            k.liveModel(k.live29248(), null), k.liveModel(k.live29248(), null, DetailKind.FAILED, app.thebox.core.sports.FailKind.TIMEOUT),
+        )
+        for (m in models) for (f in factors) {
+            val c = nflContent(m, f)
+            assertTrue("${m.game?.id} at $f: ${c.plan}", c.plan.ok)
+            if (c.rows.isNotEmpty()) {
+                val w = weighted(f)
+                val side = c.rows.maxOf { maxOf(w(it.away, 24, 500), w(it.home, 24, 500)) }.coerceAtLeast(HubPanelPlan.INNER_W / 4f)
+                val label = c.rows.maxOf { w(it.label, 24, 500) }
+                assertTrue("${m.game?.id} at $f: 2 × $side + $label", 2 * side + label <= HubPanelPlan.INNER_W)
+            }
+        }
+        val full = "Latest goal · Hayes (12th) from Fitzgerald and Daley Jr, 1st period 16:05."
+        for (f in listOf(1.0f, 1.2f)) {
+            val c = nflContent(models[0], f)
+            val line = c.summary[0]
+            assertTrue(line.oneLine)
+            val w = weighted(f)(line.label, 24, 600) + weighted(f)(line.text.removePrefix(line.label), 24, 400)
+            assertTrue("latest goal at $f: \"${line.text}\" $w px", w <= HubPanelPlan.INNER_W)
+            assertEquals("spoken in full at $f", full, line.desc ?: line.text)
+            assertEquals("Periods · 1st 1–2", c.summary[1].text)
+        }
+        // The shootout line fits one line at every size (N1).
+        for (f in factors) assertTrue(weighted(f)(res.getString(R.string.sports_hub_shootout_live), 24, 400) <= HubPanelPlan.INNER_W)
+    }
+
     @Test fun everyChlSlotSetFitsAtEverySize() {
         fun sl(a: SlotAction, l: SlotLabel, n: Int = 0, enabled: Boolean = true) = HubSlot(a, l, enabled, n)
         val goals = sl(SlotAction.GOALS, SlotLabel.GOALS_N, 12)
@@ -300,6 +337,9 @@ class HubPanelFitTest {
             "↻ Retry · Goals (12) · Box score" to listOf(sl(SlotAction.RETRY, SlotLabel.RETRY), goals, box),
             "Goals (12) · Box score" to listOf(goals, box),
             "Following ✓ · Channels (36) · Matchup" to listOf(sl(SlotAction.FOLLOW, SlotLabel.FOLLOWING), sl(SlotAction.CHANNEL, SlotLabel.CHANNELS_N, 36), sl(SlotAction.MATCHUP, SlotLabel.MATCHUP)),
+            // (CHL live §15.3, R1) The live set.
+            "Following ✓ · Channels (36) · Goals (12)" to listOf(sl(SlotAction.FOLLOW, SlotLabel.FOLLOWING), sl(SlotAction.CHANNEL, SlotLabel.CHANNELS_N, 36), goals),
+            "↻ Retry · Channels (36) · Goals (12)" to listOf(sl(SlotAction.RETRY, SlotLabel.RETRY), sl(SlotAction.CHANNEL, SlotLabel.CHANNELS_N, 36), goals),
         )
         for ((name, slots) in sets) for (f in factors) {
             val w = slotRowWidth(slots, f)

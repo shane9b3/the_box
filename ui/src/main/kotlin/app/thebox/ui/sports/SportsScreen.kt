@@ -806,10 +806,12 @@ private fun SheetHost(
             // (NFL hub §3.2) The note names the league's source (NHL.com's goal list, ESPN's scoring plays).
             val espn = HubLeagues.of(game.id.league.group).source == HubSource.ESPN
             val failed = panel.detailKind == DetailKind.FAILED
+            val res = LocalResources.current
             GoalsSheet(
                 game = game, detail = d, clipInfo = clipInfo, catchUp = panel.candidates.filter { it.airing != null }, focusVideoId = focusVideoId,
                 onPlay = { q, i -> q.getOrNull(i)?.let(onPressed); vm.playClips(q, i) }, onPlayArchive = vm::playArchive, onMissingClip = vm::missingClip, onClose = onClose, modifier = Modifier.fillMaxSize(),
-                note = if (d != null) null else LocalResources.current.getString(
+                // (CHL live §15.4) A live CHL game's sheet opens before any detail: its reason names the league.
+                note = if (d != null) null else ChlHubUi.liveGoalsNote(res, game, failed) ?: res.getString(
                     when {
                         espn && failed -> R.string.sports_hub_scoring_failed
                         espn -> R.string.sports_hub_scoring_loading
@@ -818,6 +820,7 @@ private fun SheetHost(
                     },
                 ),
                 videoOn = !panel.videoOff, offerTick = offerTick, onPlayNoVideo = vm::playNoVideo,
+                onBoxScore = vm::openBoxScoreFromGoals,
             )
         }
         is HubSheet.Channels -> ChannelSheet(
@@ -827,9 +830,24 @@ private fun SheetHost(
             archiveOnly = sheet.archiveOnly, clock24 = clock24, onTune = vm::tune, onPlayArchive = vm::playArchive, onNotYet = vm::channelNotYet,
             onClose = onClose, modifier = Modifier.fillMaxSize(),
         )
-        is HubSheet.BoxScoreSheet -> BoxScoreSheet(game = game, box = sheet.box, onRetry = vm::retryBoxScore, onClose = onClose, modifier = Modifier.fillMaxSize())
+        is HubSheet.BoxScoreSheet -> BoxScoreSheet(
+            game = game, box = sheet.box, onRetry = vm::retryBoxScore, onClose = onClose, modifier = Modifier.fillMaxSize(),
+            note = liveBoxNote(LocalResources.current, sheet, panel, clock24),
+        )
         is HubSheet.Matchup -> if (d != null) MatchupSheet(game = game, detail = d, onClose = onClose, modifier = Modifier.fillMaxSize())
     }
+}
+
+/**
+ * (CHL live §15.4) The live Box score's "Stats from 8:12 PM": only for a box parsed in play, when its refresh failed
+ * ([HubSheet.BoxScoreSheet.noteAtMs], the box's own read time) or the panel's detail is stale or failing (the panel's
+ * time). Null for every final box, so the NHL's and the NFL's sheets are unchanged.
+ */
+internal fun liveBoxNote(res: android.content.res.Resources, sheet: HubSheet.BoxScoreSheet, panel: HubPanelModel, clock24: Boolean): String? {
+    val box = (sheet.box as? app.thebox.core.sports.Fetch.Ok)?.value ?: return null
+    if (!box.inPlay) return null
+    val at = sheet.noteAtMs ?: panel.statsAtMs?.takeIf { panel.detail?.id == sheet.gameId && (panel.stale || panel.failing) } ?: return null
+    return res.getString(R.string.sports_hub_stats_from, SportsText.startTime(at, clock24, java.util.Locale.getDefault()))
 }
 
 /** The page's toast (§6.8, §5.5): a reason and a next step, for four seconds, over the footer. */

@@ -25,9 +25,16 @@ import java.util.Locale
  * (CHL hub P3, docs/design/m6-chl-hub.md §2, §3, §4.5 #2) With the HockeyTech detail ([enabled], the build's
  * `CHL_HUB_ENABLED`): the pre-game SEASON rows with league ranks, the season series and the season points leaders, the
  * Matchup slot; the final's TEAM STATS rows, the game-winning goal and the three stars, the venue · attendance caption,
- * Watch from start (only with a catch-up airing) · Goals · Box score; the postponed reason line. **Live is today's board
- * rows and slots** (§7), and so is every phase while the switch is off: the board-only branches of `HubPanelContents` and
- * `HubSlots.default` as NFL hub commit 0 moved them (docs/design/m6-sports-hub.md §7.1). No video in any phase.
+ * Watch from start (only with a catch-up airing) · Goals · Box score; the postponed reason line. With the live switch off
+ * ([liveEnabled]) **live is today's board rows and slots** (§7), and so is every phase while the switch is off: the
+ * board-only branches of `HubPanelContents` and `HubSlots.default` as NFL hub commit 0 moved them (docs/design/m6-sports-hub.md
+ * §7.1). No video in any phase.
+ *
+ * (CHL live WP-B, §15.3, §15.4) With both switches on, a game in play or in a break shows the TEAM STATS rows from its
+ * `gamesummary` detail, the one-line latest goal and the Periods line, and the slots Follow/Retry · Channels · Goals (n),
+ * Goals always enabled; the live Goals sheet ends with the "Box score so far" row. A detail fetched FINAL before the board
+ * turns final is drawn as the final it is (rows, game-winning goal, stars); the slots stay the live set until the board's
+ * phase moves, then re-freeze.
  *
  * Ranks and goalie stats are whatever the detail carries: the mapper leaves them null in the playoffs and on a partial
  * answer, so the rows show the value without a rank and the names without stats, with no error (§2.1, §4.4 a).
@@ -77,6 +84,17 @@ internal object ChlHubUi : HubLeagueUi {
 
     private fun live(g: GameSnapshot) = g.phase == GamePhase.LIVE || g.phase == GamePhase.INTERMISSION
 
+    /** (§15.3) The live panel is on: both switches, and the board's phase in play or in a break. */
+    internal fun liveOn(g: GameSnapshot) = enabled && liveEnabled && live(g)
+
+    /**
+     * (§15.3) A usable detail for a live board: fetched LIVE, INTERMISSION or FINAL. A pre-game detail still cached from
+     * before puck drop is not one (the panel shows the loading form until the first live read).
+     */
+    internal fun usable(d: GameDetail?): GameDetail? = d?.takeIf {
+        it.fetchedPhase == GamePhase.LIVE || it.fetchedPhase == GamePhase.INTERMISSION || it.fetchedPhase == GamePhase.FINAL
+    }
+
     /** Today's board rows (§7.1), unchanged: the board's shots after puck drop, the live power play. */
     private fun boardRows(res: Resources, g: GameSnapshot, away: HubName, home: HubName): List<PanelRow> {
         val live = live(g)
@@ -97,8 +115,20 @@ internal object ChlHubUi : HubLeagueUi {
         return r
     }
 
-    /** Whether this game's panel is today's board-only one: the switch off, live (§7), or a board-only answer. */
-    private fun boardOnly(m: HubPanelModel, g: GameSnapshot): Boolean = !enabled || live(g) || m.detailKind == DetailKind.BOARD_ONLY
+    /** (§15.3) The board's Shots row (a live board without the detail's SOG), or none. */
+    private fun boardShots(res: Resources, g: GameSnapshot, away: HubName, home: HubName): List<PanelRow> {
+        val x = g.extras ?: return emptyList()
+        val a = x.awayShots ?: return emptyList()
+        val h = x.homeShots ?: return emptyList()
+        return listOf(HubPanelContents.valueRow(res.getString(R.string.sports_hub_stat_shots), a, h, away, home, res))
+    }
+
+    /**
+     * Whether this game's panel is today's board-only one: the switch off, live with the live switch off (§7), or a
+     * board-only answer.
+     */
+    private fun boardOnly(m: HubPanelModel, g: GameSnapshot): Boolean =
+        !enabled || (live(g) && !liveEnabled) || m.detailKind == DetailKind.BOARD_ONLY
 
     // ------------------------------------------------------------------ rows (§2.1)
 
@@ -112,6 +142,7 @@ internal object ChlHubUi : HubLeagueUi {
         }
         // (§2.5) Postponed: no detail; the reason line is the summary.
         if (g.phase == GamePhase.POSTPONED) return RowsSpec(header = res.getString(R.string.sports_hub_stats_team), rows = emptyList())
+        if (live(g)) return liveRows(res, m, g, away, home)
         val d = m.detail
         val failed = m.detailKind == DetailKind.FAILED && d == null
         if (final) {
@@ -132,6 +163,32 @@ internal object ChlHubUi : HubLeagueUi {
 
     private fun failure(res: Resources, m: HubPanelModel, g: GameSnapshot, final: Boolean): String =
         HubPanelContents.failureText(res, m.failure, m.slots, final, HubSource.HOCKEYTECH, g.id.league)
+
+    /**
+     * (§15.3) TEAM STATS while live: the rows the detail carries (SOG · Power play · Faceoff % · PIM, Hits where the
+     * league tracks them), a value the body lacks omitted, never shown as zero (R7); without a detail SOG the board's
+     * Shots row first. A final detail is the final's rows (N2). Without a usable detail: the board's Shots row; else the
+     * failure (reason and next step) in place of the rows; else the blank loading rows.
+     */
+    private fun liveRows(res: Resources, m: HubPanelModel, g: GameSnapshot, away: HubName, home: HubName): RowsSpec {
+        val header = res.getString(R.string.sports_hub_stats_team)
+        val d = usable(m.detail)
+        if (d != null) {
+            val rows = finalRows(res, d, away, home)
+            val noSog = d.fetchedPhase != GamePhase.FINAL && d.gameStats.none { it.kind == StatKind.SOG }
+            val withShots = if (noSog) boardShots(res, g, away, home) + rows else rows
+            if (withShots.isNotEmpty()) return RowsSpec(header = header, rows = withShots)
+        }
+        val board = boardShots(res, g, away, home)
+        if (board.isNotEmpty()) return RowsSpec(header = header, rows = board)
+        if (m.detailKind == DetailKind.FAILED && m.detail == null) return RowsSpec(header = header, rows = emptyList(), error = failure(res, m, g, final = false))
+        val none = res.getString(R.string.sports_hub_stat_none)
+        val blank = LIVE_BLANK.map { HubPanelContents.blank(res.getString(HubPanelContents.statLabel(it)), none, away, home, res) }
+        return RowsSpec(header = header, rows = blank, loading = true)
+    }
+
+    /** (§15.3) The loading form's rows while live: the four rows every league's live body carries (Hits is QMJHL-only). */
+    private val LIVE_BLANK = listOf(StatKind.SOG, StatKind.POWER_PLAY, StatKind.FACEOFF_PCT, StatKind.PIM)
 
     private fun finalRows(res: Resources, d: GameDetail, away: HubName, home: HubName): List<PanelRow> {
         val byKind = d.gameStats.associateBy { it.kind }
@@ -177,15 +234,9 @@ internal object ChlHubUi : HubLeagueUi {
             GamePhase.FINAL -> {
                 // The board's Shots row stands in for the rows: the failure's reason and next step are said here instead.
                 if (d == null && m.detailKind == DetailKind.FAILED && boardRows(res, g, away, home).isNotEmpty()) return wrapping(failure(res, m, g, final = true))
-                if (g.finalKind == PeriodKind.SO) out += SummaryLine("", res.getString(R.string.sports_hub_won_shootout))
-                else if (d != null) {
-                    // (R3) The feed's game-winning flag first, else the NHL's rule.
-                    val goal = d.goals.firstOrNull { it.gameWinning } ?: HubSummary.winningGoal(g, d)
-                    if (goal != null) out += winningGoalLine(res, goal, measure)
-                }
-                val stars = d?.stars.orEmpty().sortedBy { it.rank }.map { it.lastName }.filter { it.isNotBlank() }
-                if (stars.isNotEmpty()) out += SummaryLine(res.getString(R.string.sports_hub_summary_stars), res.getString(R.string.sports_hub_summary_stars) + " " + stars.joinToString(", "), oneLine = true)
+                finalSummary(res, g, d, measure, out)
             }
+            GamePhase.LIVE, GamePhase.INTERMISSION -> return liveSummary(res, m, g, away, home, measure)
             else -> if (d != null) {
                 d.series?.let { s ->
                     val text = when {
@@ -206,6 +257,61 @@ internal object ChlHubUi : HubLeagueUi {
         return SummarySpec(out)
     }
 
+    /** The final's lines: the shootout win or the game-winning goal (one line), then the three stars. */
+    private fun finalSummary(res: Resources, g: GameSnapshot, d: GameDetail?, measure: Measure, out: MutableList<SummaryLine>) {
+        if (g.finalKind == PeriodKind.SO) out += SummaryLine("", res.getString(R.string.sports_hub_won_shootout))
+        else if (d != null) {
+            // (R3) The feed's game-winning flag first, else the NHL's rule.
+            val goal = d.goals.firstOrNull { it.gameWinning } ?: HubSummary.winningGoal(g, d)
+            if (goal != null) out += winningGoalLine(res, goal, measure)
+        }
+        val stars = d?.stars.orEmpty().sortedBy { it.rank }.map { it.lastName }.filter { it.isNotBlank() }
+        if (stars.isNotEmpty()) out += SummaryLine(res.getString(R.string.sports_hub_summary_stars), res.getString(R.string.sports_hub_summary_stars) + " " + stars.joinToString(", "), oneLine = true)
+    }
+
+    /**
+     * (§15.3) The live summary, at most two lines, line 1 on one line so line 2 keeps its place:
+     * - goals listed: the latest goal ([latestGoalLine]), then "Periods · 1st 1–2";
+     * - no goal yet: "Periods · 1st 0–0" alone;
+     * - a shootout in progress (the board's period is SO, or the body carries no score: mapper rule 4 leaves the pair
+     *   null only then): "Shootout in progress." then the Periods line without an SO column;
+     * - no usable detail: nothing, except after a failure with the board's Shots row standing in for the rows, where the
+     *   failure's reason and next step take both lines (as the final's).
+     * A final detail on a live board (N2) is the final's summary.
+     */
+    private fun liveSummary(res: Resources, m: HubPanelModel, g: GameSnapshot, away: HubName, home: HubName, measure: Measure): SummarySpec {
+        val d = usable(m.detail)
+        if (d == null) {
+            if (m.detail == null && m.detailKind == DetailKind.FAILED && boardShots(res, g, away, home).isNotEmpty()) return wrapping(failure(res, m, g, final = false))
+            return SummarySpec(emptyList())
+        }
+        val out = ArrayList<SummaryLine>()
+        if (d.fetchedPhase == GamePhase.FINAL) {
+            finalSummary(res, g, d, measure, out)
+            return SummarySpec(out)
+        }
+        val sep = res.getString(R.string.sports_hub_summary_sep)
+        val shootout = g.periodKind == PeriodKind.SO || (d.awayScore == null && d.homeScore == null)
+        if (shootout) out += SummaryLine("", res.getString(R.string.sports_hub_shootout_live), oneLine = true)
+        else d.goals.lastOrNull()?.let { out += latestGoalLine(res, it, measure) }
+        val periods = d.periods.filter { it.label.kind != PeriodKind.SO }
+        if (periods.isNotEmpty()) {
+            val label = res.getString(R.string.sports_hub_summary_periods)
+            out += SummaryLine(label, label + sep + periods.joinToString(sep) { "${SportsText.periodWord(res, it.label)} ${it.away}–${it.home}" })
+        }
+        return SummarySpec(out)
+    }
+
+    /**
+     * (§15.3) The latest goal on **one** line, [winningGoalLine]'s rule with the live labels, the first that fits:
+     * 1. "Latest goal · Hayes (12th) from Fitzgerald and Daley Jr, 1st period 16:05.";
+     * 2. "Latest · Hayes (12) from Fitzgerald and Daley Jr, 1st 16:05";
+     * 3. "Latest · Hayes (12), 1st 16:05".
+     * A shortened line is spoken as the full sentence.
+     */
+    internal fun latestGoalLine(res: Resources, goal: GoalItem, measure: Measure): SummaryLine =
+        fittedGoalLine(res, goal, measure, res.getString(R.string.sports_hub_summary_latest_goal), res.getString(R.string.sports_hub_summary_latest_goal_short))
+
     /**
      * (CHL hub integration, owner: the final always shows the three stars) The game-winning goal on **one** line, so the
      * stars keep line 2: the first of these that fits the 664 px line at the drawn size (label 600 + text 400 at 24 px):
@@ -215,11 +321,13 @@ internal object ChlHubUi : HubLeagueUi {
      * Only when none fits (never with the fixtures' names at Largest) the last one ellipsizes. A shortened line is spoken
      * as the full sentence.
      */
-    internal fun winningGoalLine(res: Resources, goal: GoalItem, measure: Measure): SummaryLine {
+    internal fun winningGoalLine(res: Resources, goal: GoalItem, measure: Measure): SummaryLine =
+        fittedGoalLine(res, goal, measure, res.getString(R.string.sports_hub_summary_winning_goal), res.getString(R.string.sports_hub_summary_winning_goal_short))
+
+    /** The first of the full sentence, the short assisted form and the short solo form that fits ([long] / [short] labels). */
+    private fun fittedGoalLine(res: Resources, goal: GoalItem, measure: Measure, long: String, short: String): SummaryLine {
         val sep = res.getString(R.string.sports_hub_summary_sep)
-        val long = res.getString(R.string.sports_hub_summary_winning_goal)
         val sentence = long + sep + HubPanelContents.goalSentence(res, goal)
-        val short = res.getString(R.string.sports_hub_summary_winning_goal_short)
         val name = goal.scorerTotal?.let { res.getString(R.string.sports_hub_goal_line1, goal.scorerLast, it) } ?: goal.scorerLast
         val at = goalWhen(res, goal)
         val assists = when (goal.assistsLast.size) {
@@ -253,6 +361,10 @@ internal object ChlHubUi : HubLeagueUi {
     override fun media(res: Resources, m: HubPanelModel, g: GameSnapshot, clock24: Boolean, locale: Locale, lowEnd: Boolean): MediaSpec {
         val d = m.detail
         if (!boardOnly(m, g) && g.phase == GamePhase.FINAL && d != null) {
+            return HubPanelContents.art(res, g, m, finalCaption(res, d, locale, UiTextScale.factor), clock24, locale)
+        }
+        // (§15.3 N2) A final detail on a live board: the final's caption (venue · attendance); live, the venue.
+        if (!boardOnly(m, g) && live(g) && d?.fetchedPhase == GamePhase.FINAL) {
             return HubPanelContents.art(res, g, m, finalCaption(res, d, locale, UiTextScale.factor), clock24, locale)
         }
         return HubPanelContents.art(res, g, m, d?.venue, clock24, locale)
@@ -295,7 +407,8 @@ internal object ChlHubUi : HubLeagueUi {
             }
             return (set + List(3) { HubSlot.EMPTY }).take(3)
         }
-        if (c.live) return listOf(first(c), HubSlots.forAction(SlotAction.CHANNEL, c), HubSlot.EMPTY)
+        // (§15.3, R1) Live: Follow/Retry · Channels · Goals (n), Goals always enabled ([slotFor]); switch off, today's two.
+        if (c.live) return listOf(first(c), HubSlots.forAction(SlotAction.CHANNEL, c), if (liveEnabled) HubSlots.forAction(SlotAction.GOALS, c) else HubSlot.EMPTY)
         return listOf(first(c), HubSlots.forAction(SlotAction.CHANNEL, c), HubSlots.forAction(SlotAction.MATCHUP, c))
     }
 
@@ -308,6 +421,31 @@ internal object ChlHubUi : HubLeagueUi {
      * live keep the shared rule (slot 1 is Retry or Follow in place), so the key is constant there.
      */
     override fun slotSetKey(c: HubSlots.Ctx): Any? = enabled && c.final && c.detailRetry
+
+    /**
+     * (§15.3, R1) While live, Goals is always enabled, even at 0 goals: the sheet then says "No goals yet" (or why the list
+     * is not here yet) and still offers the box. "Goals (n)" with the detail's count, else "Goals". Every other slot, and
+     * Goals outside live, is the shared rule.
+     */
+    override fun slotFor(action: SlotAction, c: HubSlots.Ctx): HubSlot? {
+        if (action != SlotAction.GOALS || !c.live || !enabled || !liveEnabled) return null
+        val n = c.detail?.goals?.size ?: 0
+        return HubSlot(SlotAction.GOALS, if (n > 0) SlotLabel.GOALS_N else SlotLabel.GOALS, true, n)
+    }
+
+    /** (§15.3) With the live panel on, pre-game → live → final re-freezes the slots to the new phase's set (as the NFL's). */
+    override val refreezeOnPhaseChange: Boolean get() = enabled && liveEnabled
+
+    /**
+     * (§15 R3) While live: the pair with the greater total goals, the board's on a tie or when the detail carries none
+     * (a shootout); a cached or late body never moves the score backwards, and a lagging board is overtaken. Receive
+     * times are not used. With the live switch off, the board's (today's rule: the CHL detail carries no score).
+     */
+    override fun liveHeadline(boardAway: Int?, boardHome: Int?, detailAway: Int?, detailHome: Int?, detailNewer: Boolean): Pair<Int?, Int?> {
+        if (!enabled || !liveEnabled || detailAway == null || detailHome == null) return boardAway to boardHome
+        if (boardAway == null || boardHome == null) return detailAway to detailHome
+        return if (detailAway + detailHome > boardAway + boardHome) detailAway to detailHome else boardAway to boardHome
+    }
 
     /**
      * (CHL hub fix pass, UI review B3) A grey slot's spoken reason, naming the league as the NHL and NFL name theirs: the
@@ -361,12 +499,41 @@ internal object ChlHubUi : HubLeagueUi {
         videoOn: Boolean,
     ): List<ScoringRow> {
         if (!enabled) return emptyList()
+        if (liveOn(game) && usable(detail)?.fetchedPhase != GamePhase.FINAL) return liveScoringRows(res, game, detail)
         val out = ArrayList<ScoringRow>()
         detail?.goals?.forEachIndexed { i, goal ->
             out += ScoringRow.Event(goal, "goal:$i", chlGoalLine1(res, goal), chlGoalLine2(res, game, goal), "", RowIcon.Headshot(goal.headshot), clip = null, noVideo = true)
         }
         if (game.phase == GamePhase.FINAL) catchUp.filter { it.airing != null }.forEachIndexed { n, c -> out += ScoringRow.CatchUp(c, n) }
         return out
+    }
+
+    /**
+     * (§15.4) The live Goals sheet: the goals in feed order with the CHL's lines but no "Game-winning goal" tag (L5: the
+     * feed's flag is provisional while live) and no catch-up rows; "No goals yet" when a usable detail lists none (a
+     * cached pre-game detail: the list is still loading; with no detail at all the sheet's own note, [liveGoalsNote], says
+     * why); last, the focusable "Box score so far" row. A final detail on a live board takes the final's rows ([scoringRows]).
+     */
+    private fun liveScoringRows(res: Resources, game: GameSnapshot, detail: GameDetail?): List<ScoringRow> {
+        val out = ArrayList<ScoringRow>()
+        val d = usable(detail)
+        d?.goals?.forEachIndexed { i, goal ->
+            out += ScoringRow.Event(goal, "goal:$i", goalLine1(res, goal), chlGoalLine2(res, game, goal), "", RowIcon.Headshot(goal.headshot), clip = null, noVideo = true)
+        }
+        val league = shortName(res, game.id.league)
+        if (d != null && d.goals.isEmpty()) out += ScoringRow.Info(res.getString(R.string.sports_hub_goals_none_live_chl, league))
+        else if (d == null && detail != null) out += ScoringRow.Info(res.getString(R.string.sports_hub_reason_goals_loading_chl, league))
+        out += ScoringRow.BoxScoreLink(res.getString(R.string.sports_hub_row_box_score_live))
+        return out
+    }
+
+    /**
+     * (§15.4) The live Goals sheet's note while the game has no detail at all: the reason and the next step, naming the
+     * league (still loading, or [failed]); null when the live panel is off for [game] (the sheet's shared note).
+     */
+    internal fun liveGoalsNote(res: Resources, game: GameSnapshot, failed: Boolean): String? {
+        if (!liveOn(game)) return null
+        return res.getString(if (failed) R.string.sports_hub_reason_goals_failed_chl else R.string.sports_hub_reason_goals_loading_chl, shortName(res, game.id.league))
     }
 
     /** "K. Dietsch (2) · Game-winning goal", "B. Hamilton (17) · PP · Game-winning goal". */

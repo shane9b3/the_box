@@ -62,6 +62,8 @@ import java.util.Locale
 const val BOX_SCORE_SHEET_TAG = "hub_box_score_sheet"
 fun boxScoreTabTag(side: Side) = "hub_box_tab:$side"
 const val BOX_SCORE_RETRY_TAG = "hub_box_retry"
+/** (CHL live §15.4) The live box's "Stats from …" note. */
+const val BOX_SCORE_NOTE_TAG = "hub_box_note"
 
 /**
  * (Sports Hub, docs/design/m6-sports-hub.md §6.4, U-N7; WP-5) The Box score sheet (final NHL): Away / Home tab chips,
@@ -82,6 +84,11 @@ fun BoxScoreSheet(
     onRetry: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * (CHL live §15.4) The shared "Stats from 8:12 PM" line over the tabs while a live box's detail is stale or its
+     * refresh failed (the box stays on screen); null draws nothing (every final box, the NHL and the NFL).
+     */
+    note: String? = null,
 ) {
     val res = LocalResources.current
     var side by rememberSaveable { mutableStateOf(Side.AWAY) }
@@ -99,7 +106,12 @@ fun BoxScoreSheet(
             ?: res.getString(if (nfl) R.string.sports_hub_error_box_score_espn else R.string.sports_hub_error_box_score)
     }
     val focusable = rows.indices.filter { rows[it].focusable }
-    val requesters = remember(side, rows.size) { List(rows.size) { FocusRequester() } }
+    // (CHL live §15.4, R2) A live box is replaced on each new read while open: the rows are keyed by a stable key (side,
+    // section, name) and each key keeps its focus requester, so the focused row (and the shown tab) survive an update
+    // that adds a row, e.g. a second goalie getting seconds. Positional keys rebuilt on `rows.size` dropped focus.
+    val keys = remember(side, rows) { boxRowKeys(side, rows) }
+    val byKey = remember(side) { HashMap<String, FocusRequester>() }
+    val requesters = remember(keys) { keys.map { byKey.getOrPut(it) { FocusRequester() } } }
     val listState = rememberLazyListState()
     val hubFocusable = LocalHubFocusable.current
     LaunchedEffect(Unit) {
@@ -126,6 +138,7 @@ fun BoxScoreSheet(
             if (retry >= 0) requesters[retry] to retry else tabs.getValue(side) to null
         },
         header = {
+            if (note != null) Line(note, GuideUi.sans(22, FontWeight.Medium, GuideUi.Warn), Modifier.padding(start = 16.dp, bottom = 8.dp).testTag(BOX_SCORE_NOTE_TAG))
             if (nfl) LineScore(res, game)
             // (CHL hub §3.3) The hockey line score when the box carries goals and shots by period (the NHL and NFL: none).
             whole?.takeIf { hockeyLineScoreShown(it) }?.let { HockeyLineScore(res, game, it) }
@@ -146,7 +159,7 @@ fun BoxScoreSheet(
         },
     ) { reqs ->
         rows.forEachIndexed { i, row ->
-            item(key = "${side}:$i") {
+            item(key = keys[i]) {
                 val first = focusable.firstOrNull() == i
                 val last = focusable.lastOrNull() == i
                 when (row) {
@@ -245,6 +258,31 @@ internal fun boxRows(team: TeamBox?, failed: Boolean, nfl: Boolean = false): Lis
     }
 }
 
+/**
+ * (CHL live §15.4, R2) A stable key per row: the side, the section and the player's name (a repeated name gets "#n"), so a
+ * row keeps its key, its list item and its focus requester when rows are added around it by a refresh.
+ */
+internal fun boxRowKeys(side: Side, rows: List<BoxRow>): List<String> {
+    val seen = HashMap<String, Int>()
+    return rows.map { row ->
+        val base = "$side:" + when (row) {
+            BoxRow.Loading -> "loading"
+            BoxRow.Error -> "error"
+            BoxRow.Retry -> "retry"
+            is BoxRow.Section -> "section:${row.title}"
+            BoxRow.SkaterHeader -> "skater-header"
+            is BoxRow.Skater -> "sk:${row.line.name}"
+            BoxRow.GoalieHeader -> "goalie-header"
+            is BoxRow.Goalie -> "gk:${row.line.name}"
+            is BoxRow.Table -> "table:${row.category}"
+            is BoxRow.TableHeader -> "table-header:${row.columns.joinToString(",")}"
+            is BoxRow.Athlete -> "nfl:${row.columns.joinToString(",")}:${row.line.name}"
+        }
+        val n = seen.merge(base, 1, Int::plus)!!
+        if (n == 1) base else "$base#$n"
+    }
+}
+
 /** (CHL hub §3.3) "D", and HockeyTech's "LD" / "RD", are the defence group; NHL.com only ever sends "D". */
 internal fun isDefence(pos: String): Boolean = pos.trim().uppercase(Locale.ROOT).let { it == "D" || it == "LD" || it == "RD" }
 
@@ -270,10 +308,13 @@ internal fun hockeyLineScore(res: Resources, game: GameSnapshot, box: BoxScore):
     }
     val goals = res.getString(R.string.sports_hub_box_row_goals)
     val shots = res.getString(R.string.sports_hub_box_row_shots)
+    // (CHL live §15.4, R2) A box parsed in play: T is the sum of the periods played so far (the board is usually a read
+    // ahead, which would read "1st 1 · T 2"); a final box keeps the board's score.
+    val live = box.inPlay
     return heads to listOf(
-        HockeyLine(game.away.abbrev, goals, cells(box.periods, true, game.away.score)),
+        HockeyLine(game.away.abbrev, goals, cells(box.periods, true, if (live) null else game.away.score)),
         HockeyLine("", shots, cells(box.periodShots, true, null)),
-        HockeyLine(game.home.abbrev, goals, cells(box.periods, false, game.home.score)),
+        HockeyLine(game.home.abbrev, goals, cells(box.periods, false, if (live) null else game.home.score)),
         HockeyLine("", shots, cells(box.periodShots, false, null)),
     )
 }
