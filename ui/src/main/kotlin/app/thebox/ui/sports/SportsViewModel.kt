@@ -133,8 +133,11 @@ sealed interface HubSheet {
     data class Goals(override val gameId: GameId) : HubSheet
     /** [archiveOnly]: the final NFL / CHL "Watch from start" rows. */
     data class Channels(override val gameId: GameId, val archiveOnly: Boolean) : HubSheet
-    /** [box] is null while loading. */
-    data class BoxScoreSheet(override val gameId: GameId, val box: Fetch<BoxScore>? = null) : HubSheet
+    /**
+     * [box] is null while loading. (CHL live §15.4) [noteAtMs]: a live box's refresh failed and the box on screen is the
+     * one read at this wall time (to the minute), for the sheet's "Stats from" note; null otherwise.
+     */
+    data class BoxScoreSheet(override val gameId: GameId, val box: Fetch<BoxScore>? = null, val noteAtMs: Long? = null) : HubSheet
     data class Matchup(override val gameId: GameId) : HubSheet
 }
 
@@ -348,6 +351,8 @@ class SportsViewModel internal constructor(
                 armOfferTimer()
             }
         }
+        // (CHL live §15.4) An open live Box score follows each new read.
+        viewModelScope.launch { detailFlow.collect { refreshOpenBox(it) } }
         clipSession?.let { s ->
             viewModelScope.launch {
                 s.state.collect { st ->
@@ -760,11 +765,66 @@ class SportsViewModel internal constructor(
         val d = detail
         _sheet.value = HubSheet.BoxScoreSheet(game.id, null)
         if (d == null) { _sheet.value = HubSheet.BoxScoreSheet(game.id, Fetch.Failed(FailKind.IO, null, nowMono())); return }
+        // (CHL live §15.4) The read the box opens on: only a newer Ready re-asks.
+        boxSeenMono = (detailFlow.value as? DetailState.Ready)?.takeIf { it.detail.id == game.id }?.fetchedAtMono
+        askBox(d, game.id, refresh = false)
+    }
+
+    /**
+     * (CHL live §15.4, R1) OK on the live Goals sheet's "Box score so far" row: the Box score sheet takes the Goals sheet's
+     * place (no stack: Back from it closes to the panel, where the screen puts focus back on the Goals slot).
+     */
+    fun openBoxScoreFromGoals() {
+        val cur = _sheet.value as? HubSheet.Goals ?: return
+        val game = _panel.value.game?.takeIf { it.id == cur.gameId } ?: return
+        openBoxScore(game)
+    }
+
+    /** The last box request's number: an answer to an older one (superseded by a refresh or a Retry) is dropped. */
+    private var boxSeq = 0
+    /** (CHL live §15.4) The `DetailState.Ready.fetchedAtMono` the open Box score sheet last asked for. */
+    private var boxSeenMono: Long? = null
+
+    /**
+     * Asks the repository for [id]'s box and puts the answer in the open sheet. (CHL live §15.4) A [refresh] that fails
+     * keeps the box on screen and sets the sheet's note to that box's read time, never an error over good numbers.
+     */
+    private fun askBox(d: GameDetailRepository, id: GameId, refresh: Boolean) {
+        val seq = ++boxSeq
         viewModelScope.launch {
-            val box = d.boxScore(game.id)
-            val cur = _sheet.value
-            if (cur is HubSheet.BoxScoreSheet && cur.gameId == game.id) _sheet.value = cur.copy(box = box)
+            val box = d.boxScore(id)
+            if (seq != boxSeq) return@launch
+            val cur = _sheet.value as? HubSheet.BoxScoreSheet ?: return@launch
+            if (cur.gameId != id) return@launch
+            val old = cur.box as? Fetch.Ok
+            _sheet.value = when {
+                box is Fetch.Ok -> cur.copy(box = box, noteAtMs = null)
+                refresh && old != null -> cur.copy(noteAtMs = cur.noteAtMs ?: wallMinute(old.receivedMono))
+                else -> cur.copy(box = box)
+            }
         }
+    }
+
+    /** A monotonic instant as wall time, to the minute ("Stats from 8:12 PM"), as the panel's note is. */
+    private fun wallMinute(mono: Long): Long = (nowUtcMs() - (nowMono() - mono).coerceAtLeast(0L)) / 60_000L * 60_000L
+
+    /**
+     * (CHL live §15.4, R2) While a CHL Box score sheet is open on a game in play (its box parsed in play, or not here yet
+     * on a live board), each new `DetailState.Ready.fetchedAtMono` of that game re-asks `boxScore`: the repository answers
+     * from the saved box with no request, and the sheet keeps its tab and focused row. Once the box on screen is a final
+     * one (`inPlay` false) it stays; the NHL and the NFL never refresh (their boxes are final-only).
+     */
+    private fun refreshOpenBox(ds: DetailState) {
+        val cur = _sheet.value as? HubSheet.BoxScoreSheet ?: return
+        val ready = ds as? DetailState.Ready ?: return
+        if (ready.detail.id != cur.gameId || ready.fetchedAtMono == boxSeenMono) return
+        if (cur.gameId.league.group != LeagueGroup.CHL || !ChlHubUi.enabled || !ChlHubUi.liveEnabled) return
+        val shown = (cur.box as? Fetch.Ok)?.value
+        val inPlay = if (shown != null) shown.inPlay else currentCards().firstOrNull { it.game.id == cur.gameId }?.game?.let { ChlHubUi.liveOn(it) } == true
+        if (!inPlay) return
+        val d = detail ?: return
+        boxSeenMono = ready.fetchedAtMono
+        askBox(d, cur.gameId, refresh = true)
     }
 
     /** Retry in the Box score sheet. */

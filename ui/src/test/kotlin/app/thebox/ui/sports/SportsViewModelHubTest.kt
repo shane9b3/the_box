@@ -699,6 +699,150 @@ class SportsViewModelHubTest {
         assertEquals(HubSheet.Goals(withGoals.id), m.sheet.value)
     }
 
+    // ================================================================== (CHL live WP-B, docs/design/m6-chl-hub.md §15.3, §15.4)
+
+    private val chlRepo = FakeScoreRepository(SportsPrefs(league = League.OHL))
+    private val monoNow = 100_000L
+    private fun chlVm() = SportsViewModel(chlRepo, null, { monoNow }, { ChlHubTestKit.LIVE_NOW }, detail, null, null, { null }, { app.thebox.core.parental.ParentalAccess.OPEN }) { LocalDate.of(2026, 11, 26) }
+    private fun chlBoard(vararg g: GameSnapshot) {
+        chlRepo.day.value = DayState.Board(DayBoard("2026-11-26", null, null, g.toList()), 0L, false, true)
+    }
+    private fun ready(d: GameDetail, at: Long, stale: Boolean = false) {
+        detail.detail.value = DetailState.Ready(d, fetchedAtMono = at, failing = false, stale = stale)
+    }
+    private fun ok(b: app.thebox.core.sports.hub.BoxScore, at: Long) = app.thebox.core.sports.Fetch.Ok(b, at, null, 0)
+    private fun SportsViewModel.box() = (sheet.value as HubSheet.BoxScoreSheet)
+
+    /** Opens 29248's Goals sheet, then its "Box score so far" row. */
+    private fun SportsViewModel.openLiveBox() {
+        onCardFocused("29248")
+        enterPanel("29248")
+        assertEquals(SlotAction.GOALS, panel.value.slots[2].action)
+        onSlot(2)
+        assertEquals(HubSheet.Goals(ChlHubTestKit.live29248().id), sheet.value)
+        openBoxScoreFromGoals()
+    }
+
+    @Test fun anOpenLiveBoxReasksOncePerNewReadAndKeepsItsBoxWhenARefreshFails() = ChlHubTestKit.live {
+        val fx = app.thebox.core.sports.hub.ChlHubFixtures
+        chlBoard(ChlHubTestKit.live29248())
+        val m = chlVm()
+        ready(fx.liveGoalsOhl29248(), at = 1_000L)
+        val first = fx.boxLiveGoalsOhl29248()
+        var answer: app.thebox.core.sports.Fetch<app.thebox.core.sports.hub.BoxScore> = ok(first, 1_000L)
+        detail.boxScoreAnswer = { answer }
+        m.openLiveBox()
+        assertEquals("the Goals sheet's row opened the box in its place", 1, detail.boxScoreCalls.size)
+        assertEquals(first, (m.box().box as app.thebox.core.sports.Fetch.Ok).value)
+        // The same read re-published (its stale flag flipped): no re-ask.
+        ready(fx.liveGoalsOhl29248(), at = 1_000L, stale = true)
+        assertEquals(1, detail.boxScoreCalls.size)
+        // A new read: one re-ask, the box replaced (a relief goalie got seconds).
+        val second = first.copy(home = first.home.copy(goalies = first.home.goalies + app.thebox.core.sports.hub.GoalieLine("R. Relief", 0, 0, null, "0:12")))
+        answer = ok(second, 61_000L)
+        ready(fx.liveGoalsOhl29248(), at = 61_000L)
+        assertEquals(2, detail.boxScoreCalls.size)
+        assertEquals(second, (m.box().box as app.thebox.core.sports.Fetch.Ok).value)
+        assertNull(m.box().noteAtMs)
+        // A failed re-ask keeps the box on screen and sets the note to that box's read time (to the minute).
+        answer = app.thebox.core.sports.Fetch.Failed(FailKind.TIMEOUT, null, 121_000L)
+        ready(fx.liveGoalsOhl29248(), at = 121_000L)
+        assertEquals(3, detail.boxScoreCalls.size)
+        assertEquals(second, (m.box().box as app.thebox.core.sports.Fetch.Ok).value)
+        assertEquals((ChlHubTestKit.LIVE_NOW - (monoNow - 61_000L)) / 60_000L * 60_000L, m.box().noteAtMs)
+        // The next good answer clears it.
+        answer = ok(second, 181_000L)
+        ready(fx.liveGoalsOhl29248(), at = 181_000L)
+        assertNull(m.box().noteAtMs)
+        // Back from the box closes to the panel (no sheet stack).
+        m.closeSheet()
+        assertNull(m.sheet.value)
+        ready(fx.liveGoalsOhl29248(), at = 241_000L)
+        assertEquals("no sheet, no re-ask", 4, detail.boxScoreCalls.size)
+    }
+
+    @Test fun aFinalBoxAndTheSwitchedOffBuildNeverRefresh() {
+        val fx = app.thebox.core.sports.hub.ChlHubFixtures
+        ChlHubTestKit.live {
+            chlBoard(ChlHubTestKit.live29248())
+            val m = chlVm()
+            ready(fx.liveGoalsOhl29248(), at = 1_000L)
+            // The final read came back before the board turned final: its box is a final one and stays.
+            detail.boxScoreAnswer = { ok(fx.boxLiveGoalsOhl29248().copy(inPlay = false), 1_000L) }
+            m.openLiveBox()
+            ready(fx.liveGoalsOhl29248(), at = 61_000L)
+            assertEquals(1, detail.boxScoreCalls.size)
+        }
+        // Switch off: a live CHL game has no Goals slot and its (hypothetical) box never refreshes; nothing changes.
+        detail.boxScoreCalls.clear()
+        chlBoard(ChlHubTestKit.live29248())
+        val m = chlVm()
+        m.onCardFocused("29248")
+        m.enterPanel("29248")
+        assertEquals(listOf(SlotAction.FOLLOW, SlotAction.CHANNEL, null), m.actions())
+    }
+
+    @Test fun leavingTheScreenStopsTheDetailAndTheBoxRefresh() = ChlHubTestKit.live {
+        val fx = app.thebox.core.sports.hub.ChlHubFixtures
+        chlBoard(ChlHubTestKit.live29248())
+        val m = chlVm()
+        ready(fx.liveGoalsOhl29248(), at = 1_000L)
+        detail.boxScoreAnswer = { ok(fx.boxLiveGoalsOhl29248(), 1_000L) }
+        m.openLiveBox()
+        assertEquals(1, detail.boxScoreCalls.size)
+        // Leaving the screen (Back out of Sports, or tuning a channel from the panel: the screen leaves and calls onLeft).
+        m.tune(ChannelCandidate(GuideFixtures.channel(1, name = "TSN 3"), "Main", MatchConfidence.CONFIRMED, emptyList(), emptyList(), null))
+        m.onLeft()
+        assertNull("the repository is told to show nothing", detail.showCalls.last())
+        assertNull(m.sheet.value)
+        val shows = detail.showCalls.size
+        ready(fx.liveGoalsOhl29248(), at = 61_000L)
+        assertEquals("no box request after leaving", 1, detail.boxScoreCalls.size)
+        assertEquals("no further detail call", shows, detail.showCalls.size)
+    }
+
+    @Test fun theLiveHeadlineNeverGoesBackwards() = ChlHubTestKit.live {
+        val fx = app.thebox.core.sports.hub.ChlHubFixtures
+        // The board lags (1–2), the detail has the third goal (1–3): the detail's.
+        chlBoard(ChlHubTestKit.live29248(a = 1, h = 2))
+        val m = chlVm()
+        m.onCardFocused("29248")
+        ready(fx.liveGoalsOhl29248().copy(awayScore = 1, homeScore = 3), at = 1_000L)
+        assertEquals(1 to 3, m.panel.value.awayScore to m.panel.value.homeScore)
+        // The board has it (1–3) and a cached body received later says 1–2: still 1–3.
+        chlBoard(ChlHubTestKit.live29248(a = 1, h = 3))
+        ready(fx.liveGoalsOhl29248(), at = 2_000L)
+        assertEquals(1 to 3, m.panel.value.awayScore to m.panel.value.homeScore)
+    }
+
+    @Test fun theSlotsReFreezeOnPreGameToLiveAndLiveToFinalWithFocusInThePanel() {
+        fun run(on: Boolean): List<List<SlotAction?>> {
+            val was = ChlHubUi.liveEnabled
+            ChlHubUi.liveEnabled = on
+            try {
+                val pre = ChlHubTestKit.preOhl(GamePhase.PRE)
+                chlBoard(pre)
+                val m = chlVm()
+                m.onCardFocused("29246")
+                assertEquals(0, m.enterPanel("29246"))
+                val out = mutableListOf(m.actions())
+                chlBoard(ChlHubTestKit.live29246())
+                out += m.actions()
+                chlBoard(ChlHubTestKit.live29246().copy(phase = GamePhase.FINAL, finalKind = PeriodKind.REG))
+                out += m.actions()
+                return out
+            } finally { ChlHubUi.liveEnabled = was }
+        }
+        val on = run(true)
+        assertEquals(listOf(SlotAction.FOLLOW, SlotAction.CHANNEL, SlotAction.MATCHUP), on[0])
+        assertEquals(listOf(SlotAction.FOLLOW, SlotAction.CHANNEL, SlotAction.GOALS), on[1])
+        assertEquals("the final's own set", HubSlots.default(HubSlots.Ctx(ChlHubTestKit.live29246().copy(phase = GamePhase.FINAL, finalKind = PeriodKind.REG), false, null, null, MatchState.Idle, false, 0L, matcherBound = false)).map { it.action }, on[2])
+        assertTrue(SlotAction.BOX_SCORE in on[2])
+        // Switch off: today's behaviour, the set is kept for the visit.
+        val off = run(false)
+        assertEquals(listOf(off[0], off[0], off[0]), off)
+    }
+
     private fun clockless(m: SportsViewModel) = m.panelFocused.value
 
     private fun collect(m: SportsViewModel): MutableList<SportsEffect> {

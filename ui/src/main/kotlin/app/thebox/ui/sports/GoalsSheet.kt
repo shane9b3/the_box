@@ -134,6 +134,8 @@ fun GoalsSheet(
     offerTick: Int = 0,
     nowMs: Long? = null,
     onPlayNoVideo: () -> Unit = {},
+    /** (CHL live §15.4) OK on the live sheet's "Box score so far" row: the view model replaces this sheet with the box. */
+    onBoxScore: () -> Unit = {},
 ) {
     val res = LocalResources.current
     val final = game.phase == GamePhase.FINAL
@@ -196,6 +198,9 @@ fun GoalsSheet(
                         app.thebox.ui.full.ChannelLogo(row.candidate.channel, 96.dp, 54.dp, 6.dp)
                         Line(res.getString(R.string.sports_hub_catchup_row, row.candidate.channel.displayName), GuideUi.sans(26, FontWeight.SemiBold, color), Modifier.weight(1f), maxLines = 2)
                     }
+                    is ScoringRow.BoxScoreLink -> HubSheetRow(requesters[i], first = first, last = last, key = row.key, height = LINK_H, onClick = onBoxScore) { color ->
+                        Line(row.text, GuideUi.sans(26, FontWeight.SemiBold, color), Modifier.weight(1f))
+                    }
                 }
                 }
             }
@@ -257,6 +262,12 @@ internal sealed interface ScoringRow {
     data class CatchUp(val candidate: ChannelCandidate, val n: Int) : ScoringRow {
         override val key get() = "catchup:$n:${candidate.channel.identityHash}"
     }
+
+    /**
+     * (CHL live §15.4, R1) The live Goals sheet's last row, "Box score so far": focusable; OK replaces the Goals sheet with
+     * the Box score sheet (no sheet stack: Back from the box closes to the panel).
+     */
+    data class BoxScoreLink(val text: String) : ScoringRow { override val key get() = "box-score" }
 }
 
 /** (§3.1) A scoring row's picture: the scorer's headshot (NHL), the scoring team's logo at 64 px (NFL), or none. */
@@ -383,6 +394,8 @@ internal fun clipDuration(ms: Long?): String? = ms?.takeIf { it > 0 }?.let { Spo
 // ------------------------------------------------------------------ rows
 
 private const val ROW_H = 96
+/** (CHL live §15.4) The text-only "Box score so far" row's height. */
+private const val LINK_H = 72
 /** (NFL hub §3.1) The More videos header row's height. */
 private const val SECTION_H = 44
 

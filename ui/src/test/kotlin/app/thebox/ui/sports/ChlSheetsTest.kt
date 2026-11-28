@@ -17,6 +17,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -65,6 +71,7 @@ import org.robolectric.annotation.GraphicsMode
  * Clock, time zone and locale pinned as in `NflHubScreenshotTest`; no image loader (logos show their codes, headshots
  * their empty disc).
  */
+@OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w960dp-h540dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -314,6 +321,191 @@ class ChlSheetsTest {
         }
         assertTrue(all.contains(res.getString(R.string.sports_hub_box_toi)))
         assertTrue(all.contains("18:02"))
+    }
+
+    // ================================================================== (CHL live WP-B, docs/design/m6-chl-hub.md §15.3, §15.4)
+
+    @Test fun theLiveBoxScoreTotalIsTheSumOfThePeriods() {
+        // The board already says 1–3; the box parsed in play says 1 and 2 (R2).
+        val (heads, lines) = hockeyLineScore(res, k.live29248(a = 1, h = 3), ChlHubFixtures.boxLiveGoalsOhl29248())
+        assertEquals("the periods played so far only, no padding", listOf("1st", "T"), heads)
+        assertEquals(listOf(listOf("1", "1"), listOf("8", "8"), listOf("2", "2"), listOf("11", "11")), lines.map { it.cells })
+        // A final box (inPlay false) keeps the board's score as its total.
+        val final = hockeyLineScore(res, k.live29248(a = 1, h = 3), ChlHubFixtures.boxLiveGoalsOhl29248().copy(inPlay = false)).second
+        assertEquals(listOf("2", "3"), final[2].cells)
+    }
+
+    @Test fun theLiveGoalieLinesAddTheStintsWithNoInNetMarker() {
+        val box = ChlHubFixtures.boxLiveGoalsOhl29248()
+        assertFalse(skaterToiShown(box))
+        val away = boxRows(box.away, failed = false).filterIsInstance<BoxRow.Goalie>()
+        assertEquals(listOf("J. Cholette"), away.map { it.line.name })
+        assertEquals(listOf("11", "9", ".818", "16:05"), goalieValues(away[0].line))
+        assertEquals(listOf("8", "7", ".875", "16:05"), goalieValues(boxRows(box.home, failed = false).filterIsInstance<BoxRow.Goalie>()[0].line))
+        // 29246: Haffner faced no shot (SV% "–"); the dressed backups are not in the box.
+        val haffner = boxRows(ChlHubFixtures.boxLiveOhl29246().away, failed = false).filterIsInstance<BoxRow.Goalie>().single()
+        assertEquals(listOf("0", "0", "–", "3:17"), goalieValues(haffner.line))
+        // Franssen's skater line: G, A, P, +/-, SOG (no TOI column).
+        val franssen = boxRows(box.away, failed = false).filterIsInstance<BoxRow.Skater>().first { it.line.name == "H. Franssen" }
+        assertEquals(listOf("1", "0", "1", "+1", "2"), skaterValues(franssen.line).take(5))
+    }
+
+    @Test fun theLiveBoxNoteShowsWhileStaleOrAfterAFailedRefresh() {
+        val g = k.live29248()
+        val d = ChlHubFixtures.liveGoalsOhl29248()
+        val at = k.LIVE_NOW - 300_000L
+        val live = HubSheet.BoxScoreSheet(g.id, Fetch.Ok(ChlHubFixtures.boxLiveGoalsOhl29248(), 0L, null, 0))
+        val fresh = HubPanelModel(g, detail = d, detailKind = DetailKind.READY, statsAtMs = at, nowMs = k.LIVE_NOW)
+        assertEquals(null, liveBoxNote(res, live, fresh, clock24 = false))
+        val stale = HubPanelModel(g, detail = d, detailKind = DetailKind.READY, stale = true, statsAtMs = at, nowMs = k.LIVE_NOW)
+        val text = res.getString(R.string.sports_hub_stats_from, SportsText.startTime(at, false, Locale.US))
+        assertEquals(text, liveBoxNote(res, live, stale, clock24 = false))
+        assertEquals("a failed refresh: the box's own time", text, liveBoxNote(res, live.copy(noteAtMs = at), fresh, clock24 = false))
+        // A final box never has the note (the NHL, the NFL and the CHL finals are unchanged).
+        val final = live.copy(box = Fetch.Ok(ChlHubFixtures.boxOhl29239(), 0L, null, 0))
+        assertEquals(null, liveBoxNote(res, final, stale.let { HubPanelModel(k.finalOhl(), detail = ChlHubFixtures.finalOhl29239(), detailKind = DetailKind.READY, stale = true, statsAtMs = at) }, clock24 = false))
+    }
+
+    @Test fun theLiveChlPanels() = k.live<Unit> {
+        val model = mutableStateOf(k.liveModel(k.live29248(), ChlHubFixtures.liveGoalsOhl29248()))
+        val size = mutableStateOf(TextSize.DEFAULT)
+        UiTextScale.running = size.value
+        rule.setContent {
+            UiTextScale.running = size.value
+            BoxTheme {
+                key(size.value) {
+                    Box(Modifier.testTag(SHOT).background(DesignTokens.Colors.Canvas).padding(16.dp)) {
+                        HubPanel(model.value, clock24 = false, slotRequesters = remember { List(3) { FocusRequester() } }, onSlot = {}, onSlotFocus = {}, onExit = {}, entered = false)
+                    }
+                }
+            }
+        }
+        val cases = listOf(
+            "chl-hub-live-ohl" to k.liveModel(k.live29248(), ChlHubFixtures.liveGoalsOhl29248()),
+            "chl-hub-live-nogoals-ohl" to k.liveModel(k.live29246(), ChlHubFixtures.liveOhl29246()),
+            "chl-hub-int-ohl" to k.liveModel(k.int29241(), ChlHubFixtures.intOhl29241()),
+            "chl-hub-live-qmjhl" to k.liveModel(k.liveQmjhl(), k.liveQmjhlDetail()),
+            "chl-hub-live-failed" to k.liveModel(k.live29248(), null, DetailKind.FAILED, FailKind.TIMEOUT),
+        )
+        val goldens = setOf("chl-hub-live-ohl", "chl-hub-live-nogoals-ohl", "chl-hub-int-ohl", "chl-hub-live-qmjhl-largest", "chl-hub-live-failed")
+        for (s in listOf(TextSize.DEFAULT, TextSize.LARGEST)) for ((name, m) in cases) {
+            size.value = s
+            model.value = m
+            rule.waitForIdle()
+            val panel = rule.onNodeWithTag(HUB_PANEL_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertNothingCut("$name at $s", SHOT, panel)
+            val out = if (s == TextSize.LARGEST) "$name-largest" else name
+            save(out, SHOT, isGolden = out in goldens)
+        }
+    }
+
+    @Test fun theLiveChlSheets() = k.live<Unit> {
+        val which = mutableStateOf(0)
+        val size = mutableStateOf(TextSize.DEFAULT)
+        UiTextScale.running = size.value
+        rule.setContent {
+            UiTextScale.running = size.value
+            Frame {
+                key(which.value, size.value) {
+                    when (which.value) {
+                        0 -> GoalsSheet(k.live29248(), ChlHubFixtures.liveGoalsOhl29248(), emptyMap(), emptyList(), null, onPlay = { _, _ -> }, onPlayArchive = {}, onMissingClip = {}, onClose = {}, nowMs = k.LIVE_NOW)
+                        1 -> GoalsSheet(k.live29246(), ChlHubFixtures.liveOhl29246(), emptyMap(), emptyList(), null, onPlay = { _, _ -> }, onPlayArchive = {}, onMissingClip = {}, onClose = {}, nowMs = k.LIVE_NOW)
+                        else -> BoxScoreSheet(k.live29248(), Fetch.Ok(ChlHubFixtures.boxLiveGoalsOhl29248(), 0L, null, 0), onRetry = {}, onClose = {})
+                    }
+                }
+            }
+        }
+        val names = listOf("chl-goals-live-ohl", "chl-goals-live-none-ohl", "chl-box-live-ohl")
+        for (s in listOf(TextSize.DEFAULT, TextSize.LARGEST)) names.forEachIndexed { i, name ->
+            size.value = s
+            which.value = i
+            rule.waitForIdle()
+            val largest = s == TextSize.LARGEST
+            assertNothingCut("$name at $s", SHOT, sheetBox())
+            save(if (largest) "$name-largest" else name, SHOT, isGolden = !largest)
+        }
+    }
+
+    @Test fun theBoxScoreRowOpensTheBoxAndTheBoxClosesOnBack() = k.live<Unit> {
+        var opened = 0
+        var closed = 0
+        val showBox = mutableStateOf(false)
+        rule.setContent {
+            Frame {
+                if (!showBox.value) GoalsSheet(k.live29246(), ChlHubFixtures.liveOhl29246(), emptyMap(), emptyList(), null, onPlay = { _, _ -> }, onPlayArchive = {}, onMissingClip = {}, onClose = {}, nowMs = k.LIVE_NOW, onBoxScore = { opened++ })
+                else BoxScoreSheet(k.live29246(), Fetch.Ok(ChlHubFixtures.boxLiveOhl29246(), 0L, null, 0), onRetry = {}, onClose = { closed++ })
+            }
+        }
+        rule.waitForIdle()
+        // No goal yet: the line is not focusable, so the box row holds focus.
+        rule.onNodeWithTag(hubSheetRowTag("box-score")).assertIsFocused()
+        rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+        rule.waitForIdle()
+        assertEquals(1, opened)
+        showBox.value = true
+        rule.waitForIdle()
+        rule.onNodeWithTag(boxScoreTabTag(app.thebox.core.sports.Side.AWAY)).assertIsFocused()
+        rule.onRoot().performKeyInput { pressKey(Key.Back) }
+        rule.waitForIdle()
+        assertEquals(1, closed)
+    }
+
+    /** (R2) A refresh that adds a goalie line keeps the shown tab and the focused row (by its stable key). */
+    @Test fun anUpdateThatAddsAGoalieKeepsTheTabAndTheFocusedRow() = k.live<Unit> {
+        val first = ChlHubFixtures.boxLiveGoalsOhl29248()
+        val box = mutableStateOf(first)
+        rule.setContent { Frame { BoxScoreSheet(k.live29248(), Fetch.Ok(box.value, 0L, null, 0), onRetry = {}, onClose = {}) } }
+        rule.waitForIdle()
+        fun press(key: Key) { rule.onRoot().performKeyInput { pressKey(key) }; rule.waitForIdle() }
+        press(Key.DirectionRight) // the Home tab
+        rule.onNodeWithTag(boxScoreTabTag(app.thebox.core.sports.Side.HOME)).assertIsFocused()
+        // Down into the rows, then to the last one: Camputaro (rows 0–8 are headers and the five skaters).
+        repeat(6) { press(Key.DirectionDown) }
+        rule.onNodeWithTag(hubSheetRowTag("gk:9")).assertIsFocused()
+        // A relief goalie gets seconds and is listed first: Camputaro moves to row 10.
+        val relief = app.thebox.core.sports.hub.GoalieLine("R. Relief", 0, 0, null, "0:12")
+        box.value = first.copy(home = first.home.copy(goalies = listOf(relief) + first.home.goalies))
+        rule.waitForIdle()
+        rule.onNodeWithTag(hubSheetRowTag("gk:10")).assertIsFocused()
+        rule.onNodeWithTag(hubSheetRowTag("gk:9")).assertIsNotFocused()
+        val shown = texts(rule.onNodeWithTag(SHOT, useUnmergedTree = true).fetchSemanticsNode()).mapNotNull {
+            val out = ArrayList<TextLayoutResult>(); it.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(out); out.firstOrNull()?.layoutInput?.text?.text
+        }
+        assertTrue("the Home tab is still shown", shown.contains("W. Camputaro") && shown.contains("R. Relief") && !shown.contains("J. Cholette"))
+    }
+
+    /** On the page: OK on "Box score so far" swaps the sheets; Back from the box closes to the panel on the Goals slot. */
+    @Test fun backFromTheLiveBoxReturnsToTheGoalsSlot() = k.live<Unit> {
+        val prefs = app.thebox.core.sports.SportsPrefs(league = app.thebox.core.sports.League.OHL)
+        val repo = app.thebox.core.sports.FakeScoreRepository(prefs)
+        val store = app.thebox.core.settings.fakes.FakeSettingsStore().also { it.update(app.thebox.core.settings.state.SportsDomain) { prefs } }
+        val detail = app.thebox.core.sports.hub.FakeGameDetailRepository()
+        detail.boxScoreAnswer = { Fetch.Ok(ChlHubFixtures.boxLiveGoalsOhl29248(), 0L, null, 0) }
+        val g = k.live29248()
+        repo.day.value = app.thebox.core.sports.DayState.Board(app.thebox.core.sports.DayBoard("2026-11-26", null, null, listOf(g)), android.os.SystemClock.elapsedRealtime(), false, true)
+        detail.detail.value = app.thebox.core.sports.hub.DetailState.Ready(ChlHubFixtures.liveGoalsOhl29248(), android.os.SystemClock.elapsedRealtime(), failing = false, stale = false)
+        val vm = SportsViewModel(repo, store, { android.os.SystemClock.elapsedRealtime() }, { k.LIVE_NOW }, detail, null, null, { null }) { java.time.LocalDate.of(2026, 11, 26) }
+        rule.setContent { BoxTheme { SportsScreen(vm, clock24 = false) } }
+        rule.waitForIdle()
+        fun press(key: Key) { rule.onRoot().performKeyInput { pressKey(key) }; rule.waitForIdle() }
+        rule.onNodeWithTag(sportsCardTag("29248")).assertIsFocused()
+        press(Key.DirectionCenter)
+        rule.onNodeWithTag(hubSlotTag(0)).assertIsFocused()
+        press(Key.DirectionRight) // Channels is grey without a matcher
+        rule.onNodeWithTag(hubSlotTag(2)).assertIsFocused()
+        press(Key.DirectionCenter)
+        rule.onNodeWithTag(GOALS_SHEET_TAG).assertExists()
+        rule.onNodeWithTag(hubSheetRowTag("goal:2")).assertIsFocused()
+        press(Key.DirectionDown)
+        rule.onNodeWithTag(hubSheetRowTag("box-score")).assertIsFocused()
+        press(Key.DirectionCenter)
+        assertTrue(vm.sheet.value is HubSheet.BoxScoreSheet)
+        rule.onNodeWithTag(BOX_SCORE_SHEET_TAG).assertExists()
+        rule.onNodeWithTag(GOALS_SHEET_TAG).assertDoesNotExist()
+        assertEquals(listOf(g.id), detail.boxScoreCalls)
+        press(Key.Back)
+        assertEquals(null, vm.sheet.value)
+        rule.onNodeWithTag(hubSlotTag(2)).assertIsFocused()
     }
 
     private companion object { const val SHOT = "chl_hub_shot" }
