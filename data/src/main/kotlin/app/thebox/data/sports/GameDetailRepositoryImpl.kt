@@ -77,8 +77,8 @@ internal interface DetailFetcher {
     companion object {
         /**
          * (NFL hub commit 0, §6.5) Routes by league: NHL → [nhl], NFL → [espn]; (CHL hub commit 0) OHL, WHL, QMJHL →
-         * [chl]. The loop asks [chl] only for a detailed CHL game (`SportsConstants.CHL_HUB_ENABLED`, pre-game or final);
-         * until then those games are BoardOnly and never reach it.
+         * [chl]. The loop asks [chl] only for a detailed CHL game (`SportsConstants.CHL_HUB_ENABLED`, pre-game or final, and
+         * in play with `CHL_HUB_LIVE_ENABLED`); otherwise those games are BoardOnly and never reach it.
          */
         fun of(nhl: NhlDetailSource, espn: EspnDetailSource, chl: ChlDetailSource): DetailFetcher = object : DetailFetcher {
             override suspend fun detail(id: GameId, phaseHint: GamePhase?): DetailAnswer = when (id.league) {
@@ -107,8 +107,9 @@ internal interface DetailFetcher {
  *   the in-flight call; its answer is dropped.
  * - The fetch runs in a child job; its answer comes back as an input, so all state is touched on the loop only.
  * - (NFL hub P2, docs/design/m6-nfl-hub.md §5.2, §5.5) The NHL and the NFL are fetched (the NFL through
- *   `EspnDetailSource`), each with its own [DetailCadence] through the same loop, rest and gate; CHL games are
- *   [DetailState.BoardOnly] without a request. Every per-game map is keyed `"league:id"` (an NHL and an ESPN id never
+ *   `EspnDetailSource`), each with its own [DetailCadence] through the same loop, rest and gate. (CHL hub, CHL live
+ *   §15.5) The CHL through `ChlDetailSource` before the game and at the final, and in play behind `chlLive`; a
+ *   postponed CHL game is [DetailState.BoardOnly] without a request. Every per-game map is keyed `"league:id"` (an NHL and an ESPN id never
  *   collide). Back-off always wins over every other rule, the box-score request included.
  * - (NFL, arch M4) The NFL box score comes from the same summary parse: [boxScore] posts to the loop, which answers from
  *   its one-slot box cache or forces the shown game's next fetch and completes from that answer. There is never a
@@ -143,6 +144,12 @@ class GameDetailRepositoryImpl internal constructor(
      * off, every CHL game is BoardOnly without a request, exactly as before.
      */
     private val chlHub: Boolean = SportsConstants.CHL_HUB_ENABLED,
+    /**
+     * (CHL live, docs/design/m6-chl-hub.md §15.5) `SportsConstants.CHL_HUB_LIVE_ENABLED`: on (with [chlHub]), a CHL game
+     * live or in a break is read through the loop (`gamesummary`, 60 s in play, 120 s in a break, 5 min past start + 4 h)
+     * and its box answered from that parse; off, it is BoardOnly without a request, exactly as v0.1.24.
+     */
+    private val chlLive: Boolean = SportsConstants.CHL_HUB_LIVE_ENABLED,
 ) : GameDetailRepository {
     /** (NFL hub) Built with the sources; [DetailFetcher.of] routes by league. (CHL hub commit 0) + [ChlDetailSource]. */
     @Inject constructor(
@@ -456,12 +463,11 @@ class GameDetailRepositoryImpl internal constructor(
             answer.complete(Fetch.Failed(FailKind.HTTP_OTHER, null, now))
             return
         }
-        val k = key(id)
-        // (CHL hub §4.1) The CHL box score exists only in the final's parse: never a request for it before the game.
-        if (isChl(id.league) && phase(game, cache[k]) != GamePhase.FINAL) {
-            answer.complete(Fetch.Failed(FailKind.HTTP_OTHER, null, now))
+        if (isChl(id.league)) {
+            chlBox(game, answer, now)
             return
         }
+        val k = key(id)
         val slot = boxSlot?.takeIf { it.first == k }?.second
         if (slot != null && boxFresh(game, slot, now)) {
             answer.complete(slot)
@@ -472,6 +478,11 @@ class GameDetailRepositoryImpl internal constructor(
             answer.complete(Fetch.Failed(lastFailKind ?: FailKind.HTTP_OTHER, retryAfterS, now))
             return
         }
+        awaitBox(answer)
+    }
+
+    /** Joins the parse in flight, or forces the shown game's next one. */
+    private fun awaitBox(answer: CompletableDeferred<Fetch<BoxScore>>) {
         boxWaiters += answer
         if (inFlight == null) {
             dwellUntil = null
@@ -479,12 +490,49 @@ class GameDetailRepositoryImpl internal constructor(
         } // else: the parse in flight answers it
     }
 
+    /**
+     * (CHL hub §4.1; CHL live §15.5, R2, R4) The CHL box score, by the effective phase:
+     * - before the game and postponed (and in play with [chlLive] off): refused, never a request;
+     * - LIVE / INTERMISSION: the saved box while no read is due (`policyNextAt` null or after now, the 4 h cap and the
+     *   back-off included), so an open sheet re-asking on each Ready costs nothing; while failing, the saved box too (the
+     *   sheet shows the note), else `Failed`; otherwise the read in flight or a forced one;
+     * - FINAL: a saved box of a final parse (`inPlay` false) at any age; a box parsed in play never answers (the caller
+     *   waits for the read in flight or a forced one); while failing without a final box, `Failed`.
+     */
+    private fun chlBox(game: GameSnapshot, answer: CompletableDeferred<Fetch<BoxScore>>, now: Long) {
+        val phase = phase(game, cache[key(game.id)])
+        val live = phase == GamePhase.LIVE || phase == GamePhase.INTERMISSION
+        if (phase != GamePhase.FINAL && !(live && chlLive)) {
+            answer.complete(Fetch.Failed(FailKind.HTTP_OTHER, null, now))
+            return
+        }
+        val slot = chlSlot(game, phase)
+        if (slot != null) {
+            val due = policyNextAt(game, now)?.let { it <= now } ?: false
+            if (phase == GamePhase.FINAL || failures > 0 || !due) {
+                answer.complete(slot)
+                return
+            }
+        }
+        if (failures > 0) {
+            answer.complete(Fetch.Failed(lastFailKind ?: FailKind.HTTP_OTHER, retryAfterS, now))
+            return
+        }
+        awaitBox(answer)
+    }
+
+    /** The shown CHL game's saved box, when it may answer at [phase]: a box parsed in play never answers a FINAL request. */
+    private fun chlSlot(game: GameSnapshot, phase: GamePhase): Fetch.Ok<BoxScore>? {
+        val slot = boxSlot?.takeIf { it.first == key(game.id) }?.second ?: return null
+        return if (phase == GamePhase.FINAL && slot.value.inPlay) null else slot
+    }
+
     /** A slot answers while no older than the phase's interval; a final's (or a phase without one) at any age. */
     private fun boxFresh(game: GameSnapshot, slot: Fetch.Ok<BoxScore>, now: Long): Boolean {
         val entry = cache[key(game.id)]
         val phase = phase(game, entry)
         if (phase == GamePhase.FINAL) return true
-        val interval = DetailPollPolicy.intervalMs(cadence(game.id.league), phase, finalFacts(game, entry)) ?: return true
+        val interval = DetailPollPolicy.intervalMs(cadence(game.id.league), phase, finalFacts(game, entry), sinceStartMs(game)) ?: return true
         return now - slot.receivedMono <= interval
     }
 
@@ -531,13 +579,29 @@ class GameDetailRepositoryImpl internal constructor(
         }
         // (NFL hub §5.5) The box from the same parse: the slot, and every caller waiting for it.
         a.box?.let { boxSlot = k to it }
-        releaseBoxWaiters(
-            a.box ?: when (val f = a.fetch) {
-                is Fetch.Failed -> f
-                Fetch.NotFound -> Fetch.Failed(FailKind.HTTP_OTHER, null, mono.nowMs())
-                is Fetch.Ok -> Fetch.Failed(FailKind.BAD_BODY, null, f.receivedMono)
-            },
-        )
+        val failure: Fetch<BoxScore> = when (val f = a.fetch) {
+            is Fetch.Failed -> f
+            Fetch.NotFound -> Fetch.Failed(FailKind.HTTP_OTHER, null, mono.nowMs())
+            is Fetch.Ok -> Fetch.Failed(FailKind.BAD_BODY, null, f.receivedMono)
+        }
+        val g = shown
+        if (g != null && g.id == id && isChl(id.league)) releaseChlBoxWaiters(g, a.box, failure) else releaseBoxWaiters(a.box ?: failure)
+    }
+
+    /**
+     * (CHL live §15.5, R2) The waiters of a CHL answer: a box parsed in play never answers once the effective phase is
+     * FINAL. They wait for the final read the lag rule forces 15 s later (at most `HUB_NFL_PHASE_LAG_TRIES` in a row), then
+     * get `Failed`. A failed read answers them with the saved box when one may answer, as a request while failing does.
+     */
+    private fun releaseChlBoxWaiters(game: GameSnapshot, box: Fetch.Ok<BoxScore>?, failure: Fetch<BoxScore>) {
+        if (boxWaiters.isEmpty()) return
+        val phase = phase(game, cache[key(game.id)])
+        when {
+            box == null -> releaseBoxWaiters(chlSlot(game, phase) ?: failure)
+            phase != GamePhase.FINAL || !box.value.inPlay -> releaseBoxWaiters(box)
+            lagTries < SportsConstants.HUB_NFL_PHASE_LAG_TRIES -> Unit // the final read is due in 15 s
+            else -> releaseBoxWaiters(Fetch.Failed(FailKind.HTTP_OTHER, null, box.receivedMono))
+        }
     }
 
     /**
@@ -602,14 +666,15 @@ class GameDetailRepositoryImpl internal constructor(
 
     /**
      * The shown game gets no detail request: a league without a source, or (CHL hub D5, §2.5) a CHL game whose effective
-     * phase is LIVE, INTERMISSION or POSTPONED (the live read is a later step behind `CHL_HUB_LIVE_ENABLED`, §7, with
-     * its own source branch). Checked before the policy, so a postponed game's first-fetch rule never applies.
+     * phase is POSTPONED, or LIVE / INTERMISSION while [chlLive] (`CHL_HUB_LIVE_ENABLED`, CHL live §15.5) is off. Checked
+     * before the policy, so a postponed game's first-fetch rule never applies.
      */
     private fun boardOnly(game: GameSnapshot): Boolean {
         if (!isDetailed(game.id.league)) return true
         if (!isChl(game.id.league)) return false
         return when (phase(game, cache[key(game.id)])) {
-            GamePhase.LIVE, GamePhase.INTERMISSION, GamePhase.POSTPONED -> true
+            GamePhase.LIVE, GamePhase.INTERMISSION -> !chlLive
+            GamePhase.POSTPONED -> true
             GamePhase.SCHEDULED, GamePhase.PRE, GamePhase.FINAL -> false
         }
     }
@@ -658,7 +723,7 @@ class GameDetailRepositoryImpl internal constructor(
         val phase = phase(game, entry)
         val at = DetailPollPolicy.nextAt(
             cadence(game.id.league), gate(), entry?.ok, phase, entry?.ok?.value?.fetchedPhase, finalFacts(game, entry), failures, lastFailMono,
-            retryAfterS, refused(), pollPhaseMs, jitter, now, lagTries,
+            retryAfterS, refused(), pollPhaseMs, jitter, now, lagTries, sinceStartMs(game),
         )
         // (CHL hub §4.1) A partial answer re-reads at min(normal next, received + HUB_CHL_PARTIAL_RETRY_MS); back-off
         // (failures > 0) and the closed gate (at == null) still win; (integration) for at most HUB_CHL_PARTIAL_RETRIES
@@ -698,7 +763,7 @@ class GameDetailRepositoryImpl internal constructor(
                     detail = published(game, entry.ok.value),
                     fetchedAtMono = entry.ok.receivedMono,
                     failing = (failures > 0 && !secondaryBackoff) || entry.landingFailed || !isOnline,
-                    stale = DetailPollPolicy.isStale(cadence(game.id.league), entry.ok.receivedMono, phase, finalFacts(game, entry), now),
+                    stale = DetailPollPolicy.isStale(cadence(game.id.league), entry.ok.receivedMono, phase, finalFacts(game, entry), now, sinceStartMs(game)),
                     partial = entry.partial,
                 )
             }
@@ -724,7 +789,7 @@ class GameDetailRepositoryImpl internal constructor(
         val entry = cache[key(game.id)]
         val stale = entry?.let {
             val phase = phase(game, it)
-            DetailPollPolicy.staleAt(cadence(game.id.league), it.ok.receivedMono, phase, finalFacts(game, it))?.takeIf { at -> at > now }
+            DetailPollPolicy.staleAt(cadence(game.id.league), it.ok.receivedMono, phase, finalFacts(game, it), sinceStartMs(game))?.takeIf { at -> at > now }
         }
         if (inFlight != null || !gate().open) return stale
         val fetch = when {
@@ -736,6 +801,13 @@ class GameDetailRepositoryImpl internal constructor(
     }
 
     // ---- facts for the policy
+
+    /**
+     * (CHL live §15.5, R4) Wall time since the CHL game's scheduled start, for the 4 h cap of [DetailCadence.CHL] in every
+     * poll, stale and box-freshness call; null (no cap) for the NHL and the NFL, and without a usable start.
+     */
+    private fun sinceStartMs(game: GameSnapshot): Long? =
+        if (isChl(game.id.league)) game.startUtcMs.takeIf { it > 0 }?.let { wallNow() - it } else null
 
     private fun phase(game: GameSnapshot, entry: Entry?): GamePhase =
         DetailPollPolicy.effectivePhase(game.phase, entry?.ok?.value?.fetchedPhase)

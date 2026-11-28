@@ -933,5 +933,164 @@ class HubFaultsTest(HubCase):
         sports_chl.check_config({"sports_chl_detail": "tables_fail", "sports_chl_hub": True})
 
 
+LIVE_FIXTURES = ("gc-gamesummary-live-ohl-29246.json", "gc-gamesummary-live-goals-ohl-29248.json", "gc-gamesummary-int-ohl-29241.json")
+
+
+class LiveSummaryTest(HubCase):
+    """(CHL live, docs/design/m6-chl-hub.md section 15.10) The featured game's `gamesummary` while in play and in a break."""
+
+    def summary(self, client="ohl"):
+        return self.gc_json(client, "gamesummary", self.featured(client))["Gamesummary"]
+
+    def set_live(self, fault):
+        self.admin("/admin/config", {"sports_chl_live": fault})
+
+    def test_the_live_body_has_the_live_fixtures_keys_and_types(self):
+        for label in ("puck drop", "pp goal", "break", "20:00 2nd", "tie", "ot"):
+            self.at(label, 5)
+            gs = self.summary()
+            for name in LIVE_FIXTURES:
+                tpl = fixture(name)["GC"]["Gamesummary"]
+                # `goals` (and `penalties`) are null in some captures and at 0-0 here: the element shapes come from 29248.
+                for k in ("goals", "penalties"):
+                    if tpl[k] is None or gs[k] is None:
+                        tpl[k] = None
+                self.assertShape(tpl, gs, f"{label} vs {name}")
+            g = fixture(LIVE_FIXTURES[1])["GC"]["Gamesummary"]
+            if gs["goals"]:
+                self.assertShape(g["goals"], gs["goals"], label)
+            self.assertShape(g["penalties"], gs["penalties"], label)
+            self.assertEqual(("2", "1", "0"), (gs["meta"]["status"], gs["meta"]["started"], gs["meta"]["final"]), label)
+            self.assertEqual([None, None, None], gs["mvps"])
+            self.assertEqual("", gs["meta"]["attendance"])
+        for c in ("whl", "lhjmq"):  # no live capture of these leagues (R7): their final's shape, the live nulls aside
+            self.at("tie", 5)
+            tpl = fixture(sports_chl.TEMPLATE_FILES["gamesummary"][c])["GC"]["Gamesummary"]
+            tpl["mvps"] = None
+            self.assertShape(tpl, self.summary(c), c)
+
+    def test_goals_null_at_0_0_then_listed(self):
+        self.at("puck drop", 5)
+        gs = self.summary()
+        self.assertIsNone(gs["goals"])
+        self.assertEqual({"visitor": 0, "home": 0}, gs["totalGoals"])
+        self.at("pp goal", 2)
+        gs = self.summary()
+        self.assertEqual(1, len(gs["goals"]))
+        self.assertEqual(("1", "1"), (gs["goals"][0]["home"], gs["goals"][0]["power_play"]))
+        self.assertEqual({"visitor": 0, "home": 1}, gs["totalGoals"])
+        self.assertEqual({"visitor": 4, "home": 0}, gs["pimTotal"])  # the two away minors
+        self.assertEqual({"visitor": 0, "home": 2}, gs["powerPlayCount"])
+        self.assertEqual(2, len(gs["penalties"]))
+        self.assertTrue({p["home"] for p in gs["penalties"]} <= {"0", "1"})
+
+    def test_the_periods_so_far_the_clock_and_growing_numbers(self):
+        self.at("puck drop", 5)
+        a = self.summary()
+        self.assertEqual(["1"], list(a["goalsByPeriod"]["home"]))
+        self.assertEqual(["1"], list(a["shotsByPeriod"]["visitor"]))
+        self.assertEqual(["1"], list(a["periods"]))
+        self.assertEqual("1", a["meta"]["period"])
+        self.assertRegex(a["meta"]["game_clock"], r"^00:\d\d:\d\d$")
+        self.at("power play", 5)  # eight minutes later on the game clock
+        b = self.summary()
+        for side in ("visitor", "home"):
+            self.assertGreaterEqual(b["totalFaceoffs"][side]["att"], a["totalFaceoffs"][side]["att"])
+            self.assertEqual(b["totalFaceoffs"]["visitor"]["att"], b["totalFaceoffs"]["visitor"]["won"] + b["totalFaceoffs"]["home"]["won"])
+        self.assertGreater(b["totalFaceoffs"]["home"]["att"], a["totalFaceoffs"]["home"]["att"])
+        on = [g for g in b["home_team_lineup"]["goalies"] if g["seconds"] > 0]
+        self.assertEqual(1, len(on))
+        self.assertGreater(on[0]["seconds"], [g for g in a["home_team_lineup"]["goalies"] if g["seconds"] > 0][0]["seconds"])
+        self.assertEqual(on[0]["shots_against"] - on[0]["goals_against"], on[0]["saves"])
+        self.assertEqual(b["totalShots"]["visitor"], on[0]["shots_against"])
+        self.at("break", 5)
+        gs = self.summary()
+        self.assertEqual(("1", "00:00:00"), (gs["meta"]["period"], gs["meta"]["game_clock"]))
+        self.assertEqual(["1"], list(gs["shotsByPeriod"]["home"]))
+        self.assertEqual("20:00", [g for g in gs["home_team_lineup"]["goalies"] if g["seconds"] > 0][0]["time"])
+        self.at("tie", 5)
+        gs = self.summary()
+        self.assertEqual(["1", "2"], list(gs["goalsByPeriod"]["visitor"]))
+        self.assertEqual("2", gs["meta"]["period"])
+        for side in ("visitor", "home"):
+            self.assertEqual(gs["totalShots"][side], sum(gs["shotsByPeriod"][side].values()))
+        self.assertNotEqual(gs["totalShots"], gs["totalShotsOn"], "totalShotsOn is never the SOG")
+        self.at("ot", 5)
+        self.assertEqual(["1", "2", "3", "4"], list(self.summary()["goalsByPeriod"]["home"]))
+
+    def test_the_provisional_winner_while_live_and_exactly_one_at_the_final(self):
+        self.at("pp goal", 2)
+        gs = self.summary()
+        self.assertEqual(["1"], [g["game_winning"] for g in gs["goals"]], "the goal that now decides the lead")
+        self.at("tie", 5)
+        self.assertEqual(["0", "0"], [g["game_winning"] for g in self.summary()["goals"]], "tied: no provisional winner")
+        for c in sports_chl.CLIENTS:
+            gs = self.gc_json(c, "gamesummary", self.game(c, "evicted")[0])["Gamesummary"]
+            self.assertEqual(1, len([g for g in gs["goals"] if g["game_winning"] == "1"]))
+
+    def test_live_faults(self):
+        gid = self.featured("ohl")
+        self.at("2nd", 5)
+        self.set_live("refused")
+        self.assertEqual(b"Invalid key.", self.gc("ohl", "gamesummary", gid)[2])
+        self.set_live("bad_body")
+        st, _, body = self.gc("ohl", "gamesummary", gid)
+        self.assertEqual(200, st)
+        with self.assertRaises(ValueError):
+            json.loads(body)
+        # A final or a pre-game body is untouched by the live faults.
+        self.assertEqual(200, self.gc("ohl", "gamesummary", self.game("ohl", "evicted")[0])[0])
+        json.loads(self.gc("ohl", "gamesummary", self.game("ohl", "evicted")[0])[2])
+        self.assertEqual(200, self.gc("ohl", "preview", gid)[0])
+        self.set_live("fail_once")
+        self.assertEqual(503, self.gc("ohl", "gamesummary", gid)[0])
+        self.assertEqual(200, self.gc("ohl", "gamesummary", gid)[0])
+        self.assertEqual(200, self.gc("ohl", "gamesummary", gid)[0])
+        self.assertEqual(503, self.gc("whl", "gamesummary", self.featured("whl"))[0], "once per game")
+        self.set_live("")
+        self.assertEqual(200, self.gc("ohl", "gamesummary", gid)[0])
+        with self.assertRaises(ValueError):
+            sports_chl.check_config({"sports_chl_live": "nope"})
+        with self.assertRaises(ValueError):
+            sports_chl.check_config({"sports_chl_live_shootout": 1})
+
+    def test_stuck_is_status_2_for_ever_and_listed_5_h_ago(self):
+        self.set_live("stuck")
+        gid = self.featured("ohl")
+        for label, offset in (("pre", 1), ("2nd", 5), ("final so", 30)):
+            self.at(label, offset)
+            gs = self.summary()
+            self.assertEqual(("2", "0", "2"), (gs["meta"]["status"], gs["meta"]["final"], gs["meta"]["period"]), label)
+            self.assertEqual("00:10:00", gs["meta"]["game_clock"])
+        with self.chl.lock:
+            self.chl.anchor = time.time() + 7200  # well past the whole timeline
+        self.assertEqual("2", self.board("ohl")[gid]["status"])
+        first, _ = self.chl.start_window("ohl")
+        start = next(g for g in self.chl.games("ohl") if g[0] == gid)[3]
+        self.assertEqual(max(first, int(self.chl.anchor - sports_chl.STUCK_START_S)), start)
+
+    def test_the_live_shootout_flag(self):
+        self.at("shootout", 5)
+        gs = self.summary()
+        self.assertEqual(("0", "0", "2"), (gs["meta"]["shootout"], gs["shootout"], gs["meta"]["status"]))
+        self.admin("/admin/config", {"sports_chl_live_shootout": True})
+        gs = self.summary()
+        self.assertEqual(("1", "1", "2"), (gs["meta"]["shootout"], gs["shootout"], gs["meta"]["status"]))
+        self.at("2nd", 5)
+        self.assertEqual("0", self.summary()["meta"]["shootout"], "only while the shootout is in progress")
+
+    def test_no_key_in_any_live_response(self):
+        bodies = []
+        for label in ("puck drop", "pp goal", "break", "ot", "shootout"):
+            self.at(label, 3)
+            for c in sports_chl.CLIENTS:
+                bodies.append(self.gc(c, "gamesummary", self.featured(c))[2].decode())
+        for b in bodies:
+            self.assertIsNone(HEX16.search(b), "a 16-hex token (a real key's form) in a body")
+            gs = json.loads(b)["GC"]["Gamesummary"]
+            self.assertNotIn("fakepanel-", json.dumps(gs), "the key is only in the Parameters echo")
+        self.assertNotIn("fakepanel-", json.dumps(self.panel.sports.log))
+
+
 if __name__ == "__main__":
     unittest.main()

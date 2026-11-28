@@ -672,6 +672,87 @@ class ChlDetailMapperTest {
         }
     }
 
+    // ------------------------------------------------------------------ CHL live (§15.5 rules 1–5, WP-A)
+
+    @Test fun theThreeLiveCapturesEqualTheFakesExactly() {
+        val cases = listOf(
+            Triple(ChlHubFixtures.SUMMARY_LIVE_OHL_29246, ChlHubFixtures.liveOhl29246(), ChlHubFixtures.boxLiveOhl29246()),
+            Triple(ChlHubFixtures.SUMMARY_LIVE_GOALS_OHL_29248, ChlHubFixtures.liveGoalsOhl29248(), ChlHubFixtures.boxLiveGoalsOhl29248()),
+            Triple(ChlHubFixtures.SUMMARY_INT_OHL_29241, ChlHubFixtures.intOhl29241(), ChlHubFixtures.boxIntOhl29241()),
+        )
+        for ((path, detail, box) in cases) {
+            val (d, b) = assertNotNull(ChlDetailMapper.summary(detail.id, obj(path), shotOhl), path)
+            assertEquals(detail, d, path)
+            assertEquals(box, b, path)
+        }
+    }
+
+    @Test fun theFinalsAndThePreGameSummaryAreNotInPlayOrAreAsBefore() {
+        assertFalse(finalOhl().second.inPlay)
+        assertFalse(finalQmjhl().second.inPlay)
+        assertNull(finalOhl().first.awayScore)
+        assertNull(finalOhl().first.homeScore)
+        // A status-1 body is no final: its (empty) box is never one to answer a FINAL request with (rule 5).
+        val (pre, box) = ChlDetailMapper.summary(ohl29246, obj(SUMMARY_PRE_OHL_29246), shotOhl)!!
+        assertEquals(GamePhase.SCHEDULED, pre.fetchedPhase)
+        assertNull(pre.awayScore)
+        assertTrue(box.inPlay)
+    }
+
+    private fun liveBody(meta: String, inner: String = ""): JsonObject = json(
+        """{"GC":{"Gamesummary":{"meta":$meta,"home":{"team_id":"2","team_code":"hh"},"visitor":{"team_id":"1","team_code":"vv"}$inner}}}""",
+    )
+
+    @Test fun aLiveShootoutBodyHasNoSoColumnAndNoScore() {
+        val inner = """,
+            "periods":{"1":{"short_name":"1","length":"1200"},"2":{"short_name":"2"},"3":{"short_name":"3"},"4":{"short_name":"OT1"},"5":{"short_name":"SO","period_id":"5"}},
+            "goalsByPeriod":{"visitor":{"1":1,"2":1,"3":0,"4":0,"5":1},"home":{"1":0,"2":1,"3":1,"4":0,"5":0}},
+            "shotsByPeriod":{"visitor":{"1":9,"2":8,"3":7,"4":2,"5":3},"home":{"1":6,"2":5,"3":4,"4":1,"5":3}},
+            "totalGoals":{"visitor":3,"home":2},
+            "goals":[{"home":"0","period_id":"5","goal_scorer":{"first_name":"S","last_name":"Shooter"}}]"""
+        for (meta in listOf("""{"status":"2","started":"1","period":"5","game_clock":"00:00:00","shootout":"1"}""", """{"status":"2","period":"4","game_clock":"00:00:00","shootout":"1"}""")) {
+            val (d, b) = ChlDetailMapper.summary(ohl29239, liveBody(meta, inner), shotOhl)!!
+            assertTrue(d.fetchedPhase == GamePhase.LIVE || d.fetchedPhase == GamePhase.INTERMISSION, meta)
+            assertTrue(b.periods.none { it.label.kind == PeriodKind.SO }, meta)
+            assertTrue(d.periods.none { it.label.kind == PeriodKind.SO }, meta)
+            assertTrue(b.periodShots.none { it.label.kind == PeriodKind.SO }, meta)
+            assertEquals(4, b.periods.size, meta)
+            assertNull(d.awayScore, meta)
+            assertNull(d.homeScore, meta)
+            assertTrue(d.goals.isEmpty(), "a shootout attempt is no goal")
+            assertTrue(b.inPlay)
+        }
+    }
+
+    @Test fun aStartedStatusThreeBodyIsLiveAndNotStartedIsNot() {
+        fun phase(meta: String) = ChlDetailMapper.summary(ohl29239, liveBody(meta), shotOhl)!!.first.fetchedPhase
+        assertEquals(GamePhase.LIVE, phase("""{"status":"3","started":"1","period":"2","game_clock":"00:12:00"}"""))
+        assertEquals(GamePhase.SCHEDULED, phase("""{"status":"3","started":"0","period":"2","game_clock":"00:12:00"}"""))
+        assertEquals(GamePhase.INTERMISSION, phase("""{"status":"2","started":"1","period":"2","game_clock":"00:00:00"}"""))
+        // The S12 rule, as the board: a full clock in the 2nd is the break after the 1st.
+        assertEquals(GamePhase.INTERMISSION, phase("""{"status":"2","period":"2","game_clock":"00:20:00"}"""))
+        assertEquals(GamePhase.LIVE, phase("""{"status":"2","period":"2","game_clock":"00:19:59"}"""))
+        // A decided 3rd at 0:00 is still in play (the board's end-of-regulation rule).
+        val decided = ChlDetailMapper.summary(ohl29239, liveBody("""{"status":"2","period":"3","game_clock":"00:00:00"}""", ""","totalGoals":{"visitor":1,"home":2}"""), shotOhl)!!.first
+        assertEquals(GamePhase.LIVE, decided.fetchedPhase)
+        assertEquals(1 to 2, decided.awayScore to decided.homeScore)
+    }
+
+    @Test fun theProvisionalWinnerIsDroppedLiveAndKeptAtTheFinal() {
+        val goals = """,
+            "totalGoals":{"visitor":0,"home":1},
+            "goals":[{"home":"1","period_id":"1","time":"2:00","goal_scorer":{"first_name":"W","last_name":"Winner"},"game_winning":"1"}]"""
+        val live = ChlDetailMapper.summary(ohl29239, liveBody("""{"status":"2","period":"2","game_clock":"00:10:00"}""", goals), shotOhl)!!
+        assertFalse(live.first.goals.single().gameWinning)
+        assertTrue(live.second.inPlay)
+        val fin = ChlDetailMapper.summary(ohl29239, liveBody("""{"status":"4","final":"1","period":"3","game_clock":"00:00:00"}""", goals), shotOhl)!!
+        assertTrue(fin.first.goals.single().gameWinning)
+        assertFalse(fin.second.inPlay)
+        assertNull(fin.first.awayScore)
+        // The captured final keeps the feed's flag (v0.1.24).
+        assertTrue(finalOhl().first.goals.any { it.gameWinning })
+    }
+
     @Test fun periodsKeptOnlyWhenBothSidesHaveThem() {
         val d = ChlDetailMapper.summary(ohl29239, summaryBody(""",
             "goalsByPeriod":{"visitor":{"2":1,"1":"0","4":1,"x":3,"0":1},"home":{"1":1,"2":"2"}},

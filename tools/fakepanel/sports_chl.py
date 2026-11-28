@@ -118,9 +118,18 @@ DEFAULTS = {
     "sports_chl_hub": False,              # adds the hub games to every league's slate (HUB_GAMES below)
     "sports_chl_detail": "",              # one of DETAIL_FAULTS: a fault on every hub view
     "sports_chl_playoff": False,          # the previews say current_season.playoff "1" (no ranks, no series)
+    # (CHL live, docs/design/m6-chl-hub.md section 15.10) a fault on a live game's `gamesummary` (LIVE_FAULTS), and the
+    # body's shootout flag while the featured game's shootout is in progress
+    "sports_chl_live": "",
+    "sports_chl_live_shootout": False,
 }
 DETAIL_FAULTS = ("", "invalid_key", "no_such_game", "slow", "oversize", "goalies_fail", "tables_fail")
 DETAIL_SLOW_S = 3.0
+# (CHL live) `sports_chl_live`: "bad_body" (a truncated JSON body), "refused" ("Invalid key."), "fail_once" (the first live
+# `gamesummary` of each game after a restart is a 503), "stuck" (the featured game stays at status 2 for
+# ever, its listed start 5 h before the anchor: the app's start + 4 h cap).
+LIVE_FAULTS = ("", "bad_body", "refused", "fail_once", "stuck")
+STUCK_START_S = 5 * 3600
 DETAIL_OVERSIZE_BYTES = 600_000  # over the app's MAX_BODY_BYTES (512 KB)
 
 # team id -> (code as the feed spells it, city, nickname, logo file); the QMJHL's codes are mixed case in the feed.
@@ -246,11 +255,13 @@ HEADSHOT_JPEG = base64.b64decode(
 def check_config(patch):
     """Raises ValueError for a bad CHL key in a config patch."""
     for k in ("sports_chl", "sports_chl_refuse", "sports_chl_firebase_refuse", "sports_chl_null_live", "sports_chl_time_tbd",
-              "sports_chl_hub", "sports_chl_playoff"):
+              "sports_chl_hub", "sports_chl_playoff", "sports_chl_live_shootout"):
         if k in patch and not isinstance(patch[k], bool):
             raise ValueError(k + " must be true or false")
     if "sports_chl_detail" in patch and patch["sports_chl_detail"] not in DETAIL_FAULTS:
         raise ValueError("sports_chl_detail must be one of " + ", ".join(repr(f) for f in DETAIL_FAULTS))
+    if "sports_chl_live" in patch and patch["sports_chl_live"] not in LIVE_FAULTS:
+        raise ValueError("sports_chl_live must be one of " + ", ".join(repr(f) for f in LIVE_FAULTS))
     if "sports_chl_timeline_s" in patch:
         v = patch["sports_chl_timeline_s"]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not 60 <= v <= 86400:
@@ -285,13 +296,27 @@ class SportsChl:
         self.lock = threading.Lock()
         self.anchor = clock()
         self.penalty_requests = 0
+        self.live_failed = set()  # (CHL live, fail_once) the (client, game id)s whose first live gamesummary failed
         self.note_cap()
 
     def reset(self):
         with self.lock:
             self.anchor = self.clock()
             self.penalty_requests = 0
+            self.live_failed = set()
         self.note_cap()
+
+    def stuck(self):
+        """(CHL live) `sports_chl_live` "stuck": the featured game is in play for ever, listed 5 h before the anchor."""
+        return self.panel.cfg.get("sports_chl_live") == "stuck"
+
+    def fail_once(self, client, gid):
+        """(CHL live) True for the first live gamesummary of [gid] while `sports_chl_live` is "fail_once"."""
+        with self.lock:
+            if (client, gid) in self.live_failed:
+                return False
+            self.live_failed.add((client, gid))
+            return True
 
     def raw_scale(self):
         return float(self.panel.cfg.get("sports_chl_timeline_s") or TIMELINE_DEFAULT_S) / TIMELINE_DEFAULT_S
@@ -367,7 +392,8 @@ class SportsChl:
         ids = SLATE[client]
         evening = self.tbd_start(client) if self.panel.cfg.get("sports_chl_time_tbd") else on_day(self.anchor + 3 * 3600)
         out = [
-            (ids[0][0], ids[0][1], ids[0][2], on_day(self.featured_start()), "featured"),
+            (ids[0][0], ids[0][1], ids[0][2],
+             on_day(self.anchor - STUCK_START_S if self.stuck() else self.featured_start()), "featured"),
             (ids[1][0], ids[1][1], ids[1][2], on_day(self.anchor - 2 * 3600), "s3"),
             (ids[2][0], ids[2][1], ids[2][2], evening, "evening"),
             (ids[3][0], ids[3][1], ids[3][2], on_day(self.anchor - 4 * 3600), "evicted"),
@@ -412,10 +438,13 @@ class SportsChl:
                 i = j
         if t < 0:
             i = 0
+        stuck = self.stuck()
+        if stuck:  # (CHL live) suspended in the 2nd at 10:00, 1-1, for ever
+            i = SEG["tie"]
         s = FEATURED[i]
         into = max(0.0, t - starts[i])
         rem = s["rem"]
-        if rem is not None and s["run"]:
+        if rem is not None and s["run"] and not stuck:
             rem = max(0, int(rem - into))
         pens = []
         for first, p in PENS:
@@ -428,7 +457,7 @@ class SportsChl:
                 pens.append(row)
         goals = [(h, per, tm, pp) for first, h, per, tm, pp in GOALS if i >= first]
         so = s.get("so", 0)
-        return dict(period=s["period"], rem=rem, run=s["run"], status=s["status"], final=bool(s.get("final")),
+        return dict(period=s["period"], rem=rem, run=s["run"] and not stuck, status=s["status"], final=bool(s.get("final")),
                     pens=pens, goals=goals, so_attempts=so, shootout=bool(s.get("final")) and so > 0, firebase=True,
                     segment=s["label"], segment_index=i)
 
@@ -778,8 +807,19 @@ def gamesummary_body(sp, client, game, q, at):
     gs = gc["Gamesummary"]
     final, status = st["final"], 4 if st["final"] else st["status"]
     pre = status == 1
+    # (CHL live, section 15.10) In play or in a break: only the periods played so far, everything growing with the clock.
+    live = not final and not pre
+    cur = st["period"]
     goals = sorted(st["goals"], key=lambda g: (g[1], _clock(g[2])[1]))
-    periods = max(3, st["period"]) if not pre else 3
+    periods = cur if live else max(3, cur) if not pre else 3
+
+    def plen(q):
+        return 1200 if q <= 3 else 300
+
+    def elapsed(q):
+        """Seconds played in period q (live): a period before the current one in full, the current one to its clock."""
+        return plen(q) if q < cur else max(0, plen(q) - (st["rem"] or 0))
+    played = sum(elapsed(q) for q in range(1, periods + 1)) if live else 0
     sides = {"visitor": away, "home": home}
     people = {s: roster(client, t) for s, t in sides.items()}
     goal_tpl = template("gamesummary", "ohl")["GC"]["Gamesummary"]["goals"][0]
@@ -811,6 +851,14 @@ def gamesummary_body(sp, client, game, q, at):
         items.append((side, e, scorer))
     a_total, h_total = count["visitor"], count["home"]
     winner = None
+    if live and a_total != h_total:
+        # (CHL live) The feed flags a provisional winner while in play (29248's Hayes): the goal that now decides the lead.
+        leader, need, n = ("home" if h_total > a_total else "visitor"), min(a_total, h_total) + 1, 0
+        for side, e, _ in items:
+            if side == leader:
+                n += 1
+                if n == need:
+                    e["game_winning"] = "1"
     if final:
         winner = "home" if (h_total > a_total or st["shootout"]) else "visitor"
         if not st["shootout"]:
@@ -821,26 +869,40 @@ def gamesummary_body(sp, client, game, q, at):
                     n += 1
                     if n == need:
                         e["game_winning"] = "1"
-    gs["goals"] = [e for _, e, _ in items]
+    # (CHL live) No goal yet: the feed sends `goals` null (29246, 29241), not an empty list.
+    gs["goals"] = [e for _, e, _ in items] if items or not live else None
     gbp = {s: {str(p): sum(1 for side, e, _ in items if side == s and e["period_id"] == str(p)) for p in range(1, periods + 1)}
            for s in sides}
-    sbp = {s: {str(p): 0 if pre else 6 + 2 * gbp[s][str(p)] + _h("shots", client, gid, s, str(p)) % 5 for p in range(1, periods + 1)}
-           for s in sides}
+
+    def period_shots(s, p):
+        full = 6 + 2 * gbp[s][str(p)] + _h("shots", client, gid, s, str(p)) % 5
+        return max(gbp[s][str(p)], full * elapsed(p) // plen(p)) if live else full
+    sbp = {s: {str(p): 0 if pre else period_shots(s, p) for p in range(1, periods + 1)} for s in sides}
     shots = {s: sum(v.values()) for s, v in sbp.items()}
     gs["goalsByPeriod"], gs["shotsByPeriod"] = gbp, sbp
-    gs["totalShots"], gs["totalShotsOn"] = dict(shots), dict(shots)
+    # (CHL live) `totalShotsOn` is not the SOG (29248: 1-2 against 8-11 shots); the app never reads it.
+    gs["totalShots"], gs["totalShotsOn"] = dict(shots), (dict(count) if live else dict(shots))
     gs["totalGoals"], gs["goalCount"] = dict(count), dict(count)
     ppg = {s: sum(1 for side, e, _ in items if side == s and e["power_play"] == "1") for s in sides}
     gs["powerPlayGoals"] = ppg
-    gs["powerPlayCount"] = {s: 0 if pre else ppg[s] + 2 for s in sides}
-    gs["totalFaceoffs"] = {"visitor": {"att": 0 if pre else 60, "won": 0 if pre else 29}, "home": {"att": 0 if pre else 60, "won": 0 if pre else 31}}
-    gs["pimTotal"] = {"visitor": 0 if pre else 8, "home": 0 if pre else 6}
+    if live:
+        # A side's power plays are the other side's PP penalties so far; its PIM its own minutes.
+        pens = st["pens"]
+        gs["powerPlayCount"] = {s: sum(1 for x in pens if x["PowerPlay"] == 1 and (x["Home"] == 1) != (s == "home")) for s in sides}
+        gs["pimTotal"] = {s: sum(int(x["Minutes"]) for x in pens if (x["Home"] == 1) == (s == "home")) for s in sides}
+        att = 1 + played // 45 if played else 0
+        gs["totalFaceoffs"] = {"visitor": {"att": att, "won": att * 29 // 60}, "home": {"att": att, "won": att - att * 29 // 60}}
+    else:
+        gs["powerPlayCount"] = {s: 0 if pre else ppg[s] + 2 for s in sides}
+        gs["pimTotal"] = {"visitor": 0 if pre else 8, "home": 0 if pre else 6}
+        gs["totalFaceoffs"] = {"visitor": {"att": 0 if pre else 60, "won": 0 if pre else 29}, "home": {"att": 0 if pre else 60, "won": 0 if pre else 31}}
     hits = client in ("lhjmq",) and not pre
-    gs["totalHits"] = {"visitor": 14 if hits else 0, "home": 19 if hits else 0}
+    gs["totalHits"] = {"visitor": (14 * played // 3600 if live else 14) if hits else 0, "home": (19 * played // 3600 if live else 19) if hits else 0}
     for s, tid in sides.items():
         code, city, nick, _ = TEAMS[client][tid]
         _over(gs[s], id=tid, code=code, team_code=code, team_id=tid, name=_name(client, tid), city=city, nickname=nick,
               season_id=SEASONS[client])
+        gs[s].setdefault("postal", "")  # the live captures carry it
     gs["venue"] = f"{TEAMS[client][home][1]} Arena"
     d = sp.day(client)
     stars = []
@@ -856,19 +918,30 @@ def gamesummary_body(sp, client, game, q, at):
             stars.append({"player_id": p[0], "first_name": p[1], "last_name": p[2], "jersey_number": p[4], "home": 1 if side == "home" else 0})
     gs["mvps"] = stars + [None] * (3 - len(stars))
     meta = gs["meta"]
+    # (CHL live) The body's shootout flag while a shootout is in progress, only with `sports_chl_live_shootout` (O3).
+    so_live = live and st.get("so_attempts", 0) > 0 and bool(sp.panel.cfg.get("sports_chl_live_shootout"))
+    so_flag = "1" if st["shootout"] or so_live else "0"
     _over(meta, id=gid, season_id=SEASONS[client], home_team=home, visiting_team=away, date_played=d.isoformat(),
           status=str(status), started="0" if pre else "1", final="1" if final else "0", period=str(st["period"]),
-          shootout="1" if st["shootout"] else "0", home_goal_count=h_total + (1 if st["shootout"] else 0),
-          visiting_goal_count=a_total, attendance="" if pre else str(2000 + _h("att", client, gid) % 3000),
+          shootout=so_flag, home_goal_count=h_total + (1 if st["shootout"] else 0),
+          visiting_goal_count=a_total, attendance="" if pre or live else str(2000 + _h("att", client, gid) % 3000),
           mvp1=stars[0]["player_id"] if stars else "", mvp2=stars[1]["player_id"] if len(stars) > 1 else "",
           mvp3=stars[2]["player_id"] if len(stars) > 2 else "")
-    _over(gs, game_ident=gid, shootout="1" if st["shootout"] else "0",
-          status_value="Final" if final else ("Not Started" if pre else "In Progress"))
-    gs["penalties"] = None if pre else []
+    if live:
+        # (CHL live) "00:MM:SS" remaining; "00:00:00" in a break (no intermission flag, as 29241).
+        meta["game_clock"] = "00:" + mmss(st["rem"] or 0)
+        tpl_period = next(iter(gs["periods"].values())) if isinstance(gs.get("periods"), dict) and gs["periods"] else None
+        if tpl_period is not None:
+            gs["periods"] = {str(q): _over(copy.deepcopy(tpl_period), id=str(q), short_name=str(q) if q <= 3 else f"OT{q - 3}",
+                                           long_name={1: "1st", 2: "2nd", 3: "3rd"}.get(q, f"OT{q - 3}"), sort_order=str(q),
+                                           period_id=str(q), length=str(plen(q))) for q in range(1, periods + 1)}
+    _over(gs, game_ident=gid, shootout=so_flag,
+          status_value="Final" if final else ("Not Started" if pre else f"In Progress ({mmss(st['rem'] or 0)} remaining)"))
+    gs["penalties"] = None if pre else (_penalties(client, sides, people, st["pens"]) if live else [])
     # Lineups: the skaters' points from the goals; both goalies, the starter with the whole game.
     lt = template("gamesummary", "ohl")["GC"]["Gamesummary"]["home_team_lineup"]
     stint_tpl = template("gamesummary", "ohl")["GC"]["Gamesummary"]["goalies"]["home"][0]
-    length = 0 if pre else 3600 + (300 if st["period"] >= 4 else 0)
+    length = 0 if pre else played if live else 3600 + (300 if st["period"] >= 4 else 0)
     stints = {}
     for s, tid in sides.items():
         other = "home" if s == "visitor" else "visitor"
@@ -885,12 +958,32 @@ def gamesummary_body(sp, client, game, q, at):
             e["time"] = f"{length // 60}:{length % 60:02d}" if on else None
             goalies.append(e)
         gs[f"{s}_team_lineup"] = {"goalies": goalies, "players": players}
-        stints[s] = [] if pre else [_over(_person(stint_tpl, people[s][0]), id=str(_h("stint", gid, s) % 90000), saves=sa - ga,
+        stints[s] = [] if pre or length == 0 else [_over(_person(stint_tpl, people[s][0]), id=str(_h("stint", gid, s) % 90000), saves=sa - ga,
                                           secs=length, seconds=length, goals_against=ga, shots_against=sa,
                                           win="1" if winner == s else "0", loss="0" if winner == s else "1",
                                           secs_mmss=f"{length // 60}:{length % 60:02d}")]
     gs["goalies"] = stints
     return body
+
+
+def _penalties(client, sides, people, pens):
+    """(CHL live) The segment's penalties as `gamesummary` rows (the OHL fixture's row shape)."""
+    tpl = template("gamesummary", "ohl")["GC"]["Gamesummary"]["penalties"][0]
+    out = []
+    for x in pens:
+        side = "home" if x["Home"] == 1 else "visitor"
+        tid = sides[side]
+        p = people[side][2 + int(x["PenalizedPlayerId"]) % 6]
+        text, secs = _clock(x["Time"])
+        e = _over(copy.deepcopy(tpl), team_id=tid, home=str(x["Home"]), period_id=str(x["Period"]),
+                  period={1: "1st", 2: "2nd", 3: "3rd"}.get(x["Period"], "OT"), pp=str(x["PowerPlay"]), minutes=x["Minutes"],
+                  minutes_formatted=f"{x['Minutes']}:00", time_off_formatted=text, s=secs, penalty_shot="0", bench="0",
+                  penalty_class="Minor" if x["Minutes"] <= 2 else "Double Minor" if x["Minutes"] == 4 else "Major")
+        for k in ("player_penalized_info", "player_served_info"):
+            if isinstance(tpl.get(k), dict):
+                e[k] = _person(tpl[k], p, client, tid)
+        out.append(e)
+    return out
 
 
 def topgoalies_body(sp, client, season, tid, q):
@@ -978,6 +1071,17 @@ def _hub(h, sp, cfg, q, now, client, feed):
         tab = q.get("tab")
         if fault == "no_such_game" or game is None or tab not in ("preview", "gamesummary"):
             return _send(h, 404, json.dumps({"error": "No such game"}).encode(), js)
+        if tab == "gamesummary":
+            # (CHL live) A fault on a game in play or in a break only; finals and pre-game bodies are as before.
+            st = sp.state(client, game, now)
+            live_fault = cfg.get("sports_chl_live") or ""
+            if st["status"] == 2 and not st["final"]:
+                if live_fault == "refused":
+                    return _send(h, 200, b"Invalid key.", "text/html; charset=UTF-8")
+                if live_fault == "bad_body":
+                    return _send(h, 200, b'{"GC":{"Gamesummary":', js)
+                if live_fault == "fail_once" and sp.fail_once(client, game[0]):
+                    return _send(h, 503, b'{"error":"Service Unavailable"}', js)
         body = preview_body(sp, client, game, q) if tab == "preview" else gamesummary_body(sp, client, game, q, now)
         if fault == "oversize":
             body["GC"]["pad"] = "x" * DETAIL_OVERSIZE_BYTES

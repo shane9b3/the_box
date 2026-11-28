@@ -36,7 +36,8 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * (CHL hub, docs/design/m6-chl-hub.md §4.1, §4.4) The OHL, WHL and QMJHL game detail from HockeyTech `lscluster`, for
- * the pre-game and the final only. The repository asks only while `SportsConstants.CHL_HUB_ENABLED` is on. The
+ * the pre-game, the game in play (CHL live §15.5) and the final. The repository asks only while `SportsConstants.CHL_HUB_ENABLED`
+ * is on, and in play only while `SportsConstants.CHL_HUB_LIVE_ENABLED` is on too. The
  * constructor, the mapper parameters and the entry points are frozen (commit 0); P2 filled the bodies.
  *
  * - **Pre-game** ([detailAnswer] with an effective phase SCHEDULED / PRE): `feed=gc&tab=preview` first (its failure
@@ -46,9 +47,11 @@ import kotlin.coroutines.cancellation.CancellationException
  *   A failed goalie or table read → [DetailAnswer.partial] true, [DetailAnswer.landingFailed] false; a failed table read
  *   reuses the last good [ChlRanks] of that (league, season), however old. Only mapped [ChlRanks] are cached, never a
  *   body. A fresh preview + 2 goalies + 2 tables = 5 requests; with the ranks cached, 3.
- * - **Final** ([detailAnswer] with FINAL): `feed=gc&tab=gamesummary` only; [DetailAnswer.box] is the [BoxScore] of the
- *   same parse. [boxScore] is never a request (the repository's loop answers it from that parse).
- * - **Anything else** (LIVE, INTERMISSION, POSTPONED, no hint): `Failed(HTTP_OTHER)` without a request.
+ * - **In play, in a break and final** ([detailAnswer] with LIVE, INTERMISSION or FINAL; CHL live §15.5, R2): one path,
+ *   [summary]: `feed=gc&tab=gamesummary` only; [DetailAnswer.box] is the [BoxScore] of the same parse (`inPlay` unless
+ *   the body is final), never partial. A live-hinted read whose body is already final is a complete final answer. [boxScore]
+ *   is never a request (the repository's loop answers it from that parse).
+ * - **Anything else** (POSTPONED, no hint): `Failed(HTTP_OTHER)` without a request.
  * - **Transport:** [HockeyTechHttp.lscluster] (`gc` takes `lang_code=en`, `modulekit` / `statviewfeed` take `lang=en`;
  *   the requests are the fixtures' README's), [HockeyTechHttp.json] under `MAX_BODY_BYTES`; `statviewfeed` must decode
  *   to a `JsonArray`, every other view to a `JsonObject` (else BAD_BODY / a failed secondary read); the mapper's null or
@@ -105,15 +108,16 @@ class ChlDetailSource internal constructor(
 
     /**
      * The shown CHL game's detail. [phaseHint]: the repository's **effective** phase (`DetailPollPolicy.effectivePhase`
-     * of the board's and the cached detail's; C0 ruling R6): SCHEDULED / PRE → the pre-game reads; FINAL →
-     * `gamesummary`; anything else (the repository never asks: BoardOnly) → `Failed(HTTP_OTHER)` without a request.
+     * of the board's and the cached detail's; C0 ruling R6): SCHEDULED / PRE → the pre-game reads; LIVE, INTERMISSION,
+     * FINAL → `gamesummary` ([summary], CHL live §15.5); POSTPONED or none (the repository never asks: BoardOnly) →
+     * `Failed(HTTP_OTHER)` without a request.
      */
     internal suspend fun detailAnswer(id: GameId, phaseHint: GamePhase?): DetailAnswer {
         if (!valid(id)) return DetailAnswer(Fetch.Failed(FailKind.HTTP_OTHER, null, mono.nowMs()), false)
         return when (phaseHint) {
             GamePhase.SCHEDULED, GamePhase.PRE -> pre(id)
-            GamePhase.FINAL -> final(id)
-            GamePhase.LIVE, GamePhase.INTERMISSION, GamePhase.POSTPONED, null ->
+            GamePhase.LIVE, GamePhase.INTERMISSION, GamePhase.FINAL -> summary(id)
+            GamePhase.POSTPONED, null ->
                 DetailAnswer(Fetch.Failed(FailKind.HTTP_OTHER, null, mono.nowMs()), false)
         }
     }
@@ -191,9 +195,10 @@ class ChlDetailSource internal constructor(
 
     private fun arrayOf(a: HockeyTechHttp.JsonAnswer): JsonArray? = (a as? HockeyTechHttp.JsonAnswer.Ok)?.element as? JsonArray
 
-    // ------------------------------------------------------------------ final (§4.1)
+    // ------------------------------------------------------------------ in play, break and final (§4.1; CHL live §15.5)
 
-    private suspend fun final(id: GameId): DetailAnswer {
+    /** One `gamesummary` GET: the detail and the box of one parse, whatever phase the body is in (never partial). */
+    private suspend fun summary(id: GameId): DetailAnswer {
         val league = id.league
         val ok = when (val a = read(gcUrl(league, "gamesummary", id.id))) {
             is HockeyTechHttp.JsonAnswer.Failed -> return failed(league, a.fetch, a.cause)
@@ -265,7 +270,7 @@ class ChlDetailSource internal constructor(
         if (state == "ok") BoxLog.i(TAG) { line } else BoxLog.w(TAG, line)
     }
 
-    /** Never a request of its own (§4.1): the repository answers the CHL box score from the final's parse. */
+    /** Never a request of its own (§4.1): the repository answers the CHL box score from the `gamesummary` parse. */
     override suspend fun boxScore(id: GameId): Fetch<BoxScore> = Fetch.Failed(FailKind.HTTP_OTHER, null, mono.nowMs())
 
     /** Drops the cached ranks ([GameDetailRepositoryImpl]'s trim); nothing else is kept. */

@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * (the preview first, then the goalies and the tables), the set of 5 and of 3 with the ranks cached, at most 3 in flight,
  * partial answers (goalies / tables failing: Ready-able `Ok`, ranks reused however old), the playoffs (no tables), the
  * error mapping (REFUSED, 404, cap, wrong JSON type, mapper null / throw), the final's single `gamesummary` with its box,
- * no request outside pre-game / final, the trim, and that no log line carries a URL, key, id or body.
+ * (CHL live §15.5) one `gamesummary` with its box for a live, break or final hint, no request when postponed, the trim, and that no log line carries a URL, key, id or body.
  */
 class ChlDetailSourceTest {
     private lateinit var server: MockWebServer
@@ -385,18 +385,80 @@ class ChlDetailSourceTest {
         assertEquals(FailKind.REFUSED, source().detailAnswer(ottFinal, GamePhase.FINAL).kind())
     }
 
-    // ---------------------------------------------------------------- no request outside pre-game and final (D5, R6)
+    // ---------------------------------------------------------------- in play and in a break (CHL live §15.5, R2)
 
-    @Test fun liveBreaksPostponedAndNoHintMakeNoRequest() = runBlocking {
+    /** The source with the real mapper: the live captures as the fixtures' expected detail and box. */
+    private fun realSource() = ChlDetailSource(
+        OkHttpClient.Builder().connectTimeout(2, TimeUnit.SECONDS).build(), mono, { endpoints() }, callTimeoutMs = 10_000L,
+    )
+
+    /** The fakes' test host → the endpoints' headshot URL (as `ChlHubEndToEndTest`). */
+    private fun onEndpoints(fake: Any): String =
+        fake.toString().replace(Regex("""https://headshots\.test/(\w+)/(\d+)\.jpg""")) { m -> "${endpoints().logoBase}${m.groupValues[1]}/240x240/${m.groupValues[2]}.jpg" }
+
+    @Test fun liveBreakAndFinalHintsMakeOneGameSummaryWithABox() = runBlocking {
+        val cases = listOf(
+            Triple(GamePhase.LIVE, ChlHubFixtures.SUMMARY_LIVE_GOALS_OHL_29248, ChlHubFixtures.liveGoalsOhl29248() to ChlHubFixtures.boxLiveGoalsOhl29248()),
+            Triple(GamePhase.INTERMISSION, ChlHubFixtures.SUMMARY_INT_OHL_29241, ChlHubFixtures.intOhl29241() to ChlHubFixtures.boxIntOhl29241()),
+            Triple(GamePhase.LIVE, ChlHubFixtures.SUMMARY_LIVE_OHL_29246, ChlHubFixtures.liveOhl29246() to ChlHubFixtures.boxLiveOhl29246()),
+            Triple(GamePhase.FINAL, ChlHubFixtures.SUMMARY_OHL_29239, ChlHubFixtures.finalOhl29239() to ChlHubFixtures.boxOhl29239()),
+        )
+        val s = realSource()
+        for ((hint, path, expected) in cases) {
+            requests.clear()
+            answers["gamesummary"] = { json(ChlHubFixtures.text(path)) }
+            val a = s.detailAnswer(expected.first.id, hint)
+            assertEquals(path, listOf("gamesummary"), views())
+            assertEquals(path, expected.first.id.id, requests.single().url.queryParameter("game_id"))
+            val ok = a.ok()
+            assertEquals(path, onEndpoints(expected.first.copy(serverDateMs = ok.serverDateMs)), ok.value.toString())
+            assertEquals(path, onEndpoints(expected.second), a.box!!.value.toString())
+            assertEquals(path, hint != GamePhase.FINAL, a.box!!.value.inPlay)
+            assertFalse(path, a.partial)
+            assertFalse(path, a.landingFailed)
+            assertNull(path, a.secondaryRefused)
+        }
+    }
+
+    @Test fun aLiveHintedReadThatComesBackFinalIsACompleteFinal() = runBlocking {
+        for (hint in listOf(GamePhase.LIVE, GamePhase.INTERMISSION)) {
+            requests.clear()
+            val a = realSource().detailAnswer(ottFinal, hint) // the fixture body is the final of 29239
+            assertEquals(listOf("gamesummary"), views())
+            assertEquals(GamePhase.FINAL, a.ok().value.fetchedPhase)
+            assertEquals(onEndpoints(ChlHubFixtures.boxOhl29239()), a.box!!.value.toString())
+            assertFalse(a.box!!.value.inPlay)
+        }
+    }
+
+    @Test fun theLiveErrorsMapAsTheFinals() = runBlocking {
+        fun kind(r: MockResponse, hint: GamePhase): FailKind {
+            answers["gamesummary"] = { r }
+            val a = runBlocking { source().detailAnswer(ottFinal, hint) }
+            assertNull(a.box)
+            return a.kind()
+        }
+        for (hint in listOf(GamePhase.LIVE, GamePhase.INTERMISSION)) {
+            assertEquals(FailKind.REFUSED, kind(json("Invalid key."), hint))
+            assertEquals(FailKind.HTTP_429, kind(json("", 429), hint))
+            assertEquals(FailKind.HTTP_5XX, kind(json("", 503), hint))
+            assertEquals(FailKind.HTTP_OTHER, kind(json("{}", 404), hint))
+            assertEquals(FailKind.BAD_BODY, kind(json("<html/>"), hint))
+        }
+    }
+
+    // ---------------------------------------------------------------- no request when postponed or without a hint (D5, R6)
+
+    @Test fun postponedAndNoHintMakeNoRequest() = runBlocking {
         val s = source()
-        for (p in listOf(GamePhase.LIVE, GamePhase.INTERMISSION, GamePhase.POSTPONED, null)) {
+        for (p in listOf(GamePhase.POSTPONED, null)) {
             assertEquals(FailKind.HTTP_OTHER, s.detailAnswer(ldnPre, p).kind())
         }
         assertEquals(FailKind.HTTP_OTHER, (s.detail(ldnPre) as Fetch.Failed).kind)
         assertEquals(FailKind.HTTP_OTHER, (s.boxScore(ottFinal) as Fetch.Failed).kind)
         // Not a CHL game, or not a usable id.
         assertEquals(FailKind.HTTP_OTHER, s.detailAnswer(GameId(League.NHL, "2026020999"), GamePhase.PRE).kind())
-        assertEquals(FailKind.HTTP_OTHER, s.detailAnswer(GameId(League.OHL, "29246&x=1"), GamePhase.PRE).kind())
+        assertEquals(FailKind.HTTP_OTHER, s.detailAnswer(GameId(League.OHL, "29246&x=1"), GamePhase.LIVE).kind())
         assertTrue(requests.isEmpty())
     }
 
@@ -423,11 +485,22 @@ class ChlDetailSourceTest {
         s.detailAnswer(ldnPre, GamePhase.PRE)
         answers["gamesummary"] = { MockResponse.Builder().code(200).body("{\"GC\":").build() }
         s.detailAnswer(ottFinal, GamePhase.FINAL)
-        assertEquals(listOf("OHL chl-detail → ok", "OHL chl-detail → REFUSED", "OHL chl-detail → BAD_BODY"), logs.map { it.substringAfter(' ').trim() })
+        // (CHL live) The live reads log the same way: a state change only, never a URL, key or id.
+        answers["gamesummary"] = { json(ChlHubFixtures.text(ChlHubFixtures.SUMMARY_LIVE_GOALS_OHL_29248)) }
+        s.detailAnswer(GameId(League.OHL, "29248"), GamePhase.LIVE)
+        s.detailAnswer(GameId(League.OHL, "29248"), GamePhase.INTERMISSION)
+        answers["gamesummary"] = { json("", 429) }
+        s.detailAnswer(GameId(League.OHL, "29248"), GamePhase.LIVE)
+        assertEquals(
+            listOf("OHL chl-detail → ok", "OHL chl-detail → REFUSED", "OHL chl-detail → BAD_BODY", "OHL chl-detail → ok", "OHL chl-detail → HTTP_429"),
+            logs.map { it.substringAfter(' ').trim() },
+        )
         for (l in logs) {
             assertFalse(l, l.contains("index.php"))
             assertFalse(l, l.contains("fakepanel"))
-            assertFalse(l, l.contains("29246") || l.contains("29239"))
+            assertFalse(l, l.contains("29246") || l.contains("29239") || l.contains("29248"))
+            assertFalse(l, l.contains(HockeyTechEndpoints.fakeKey(League.OHL)))
+            assertFalse(l, l.contains("key=") || l.contains("client_code"))
             assertFalse(l, l.contains("GC"))
             assertFalse(l, l.contains(server.hostName + ":" + server.port))
         }

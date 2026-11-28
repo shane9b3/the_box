@@ -51,7 +51,8 @@ import java.util.Locale
  * - **Headshots** come only from the [headshot] builder passed in (`HockeyTechEndpoints.headshot` in `:data`; a test
  *   passes a fake), called with the entry's `player_id`; never a URL read from the body (`photo`, `namelink`).
  * - **Score.** [GameDetail.awayScore] / [GameDetail.homeScore] stay null and [GameDetail.serverDateMs] null (the source
- *   sets it from the response); the board gives the headline.
+ *   sets it from the response); the board gives the headline. (CHL live §15.5 rule 4) The one exception: a `gamesummary`
+ *   body in play or in a break carries `totalGoals` as its pair (the UI's `liveHeadline` decides which pair shows).
  * - **Never read** `GC.Parameters` / `SiteKit.Parameters` (the echo carries the key), and never keep a body or a URL in
  *   the output.
  */
@@ -453,23 +454,34 @@ private object ChlSummaryMapping {
 
         // HockeyTechMapper's classifier, not a restated rule: 4 and 5 are final, 1 scheduled, 3 unverified. (CHL hub fix pass,
         // C3) `meta.final` is passed as the board passes its own final flag, so a status-3 game the feed marks final is final.
+        // (CHL live §15.5 rule 1) The period, the clock, `started` and the goals go in too, so a body in a break (clock 0:00,
+        // no intermission flag: 29241) is INTERMISSION and a started status-3 body is LIVE, as the board reads them.
+        val total = pair(gs, "totalGoals")
         val phase = HockeyTechMapper.classify(
-            status = meta.i("status"), final = meta.flag("final"), started = false, feedPeriod = null, remainingS = null,
-            running = false, away = null, home = null, shootout = shootout, lengthOf = { null }, regularSeason = true,
+            status = meta.i("status"), final = meta.flag("final"), started = meta.flag("started"),
+            feedPeriod = meta.i("period"), remainingS = meta.s("game_clock")?.let(HockeyTechMapper::parseClock),
+            running = false, away = total?.first, home = total?.second, shootout = shootout,
+            lengthOf = periodLength(gs), regularSeason = true,
         ).phase
+        val final = phase == GamePhase.FINAL
+        val inPlay = phase == GamePhase.LIVE || phase == GamePhase.INTERMISSION
 
-        val periods = withShootout(byPeriod(gs.o("goalsByPeriod"), ::label), shootout, gs)
+        // (CHL live rule 3) The added shootout column only in a FINAL body; a body not final shows no SO column at all.
+        val listed = byPeriod(gs.o("goalsByPeriod"), ::label)
+        val periods = if (final) withShootout(listed, shootout, gs) else listed.filter { it.label.kind != PeriodKind.SO }
         val detail = GameDetail(
             id = id,
             fetchedPhase = phase,
             serverDateMs = null,
-            awayScore = null,
-            homeScore = null,
+            // (CHL live rule 4) The body's own pair while in play without a shootout; null otherwise (the board's shows).
+            awayScore = if (inPlay && !shootout) total?.first else null,
+            homeScore = if (inPlay && !shootout) total?.second else null,
             venue = gs.s("venue"),
             gameStats = gameStats(id, gs),
             season = null,
             periods = periods,
-            goals = goals(gs, home.s("team_id"), headshot, ::label),
+            // (CHL live rule 2) The feed flags a provisional winner while in play (29248's Hayes): kept only at the final.
+            goals = goals(gs, home.s("team_id"), headshot, ::label, keepWinner = final),
             stars = stars(gs, visitor, home, headshot),
             leaders = emptyList(),
             goalies = null,
@@ -485,9 +497,31 @@ private object ChlSummaryMapping {
             periods = periods,
             // A shootout's attempts are not shots on goal: no SO column for the shots.
             periodShots = byPeriod(gs.o("shotsByPeriod"), ::label).filter { it.label.kind != PeriodKind.SO },
+            // (CHL live rule 5) Any body not final: a box of the periods so far, which never answers for the final.
+            inPlay = !final,
         )
         return detail to box
     }
+
+    /**
+     * (CHL live rule 1) The period lengths the classifier's S12 rule reads (clock = full length in period n ≥ 2 → the break
+     * after n − 1), as the board's `periodLengths`: the body's `periods[n].length`, else 1200 s for periods 1–3; an OT
+     * length the body does not list is unknown (the body does not say regular season or playoffs).
+     */
+    private fun periodLength(gs: JsonObject): (Int) -> Int? {
+        val periods = gs.o("periods")
+        return { q ->
+            val listed = periods.o(q.toString()).i("length")?.takeIf { it in 1..MAX_PERIOD_S }
+            when {
+                q < 1 -> null
+                listed != null -> listed
+                q <= 3 -> SportsConstants.CHL_REG_PERIOD_S
+                else -> null
+            }
+        }
+    }
+
+    private const val MAX_PERIOD_S = 3_600
 
     private fun pair(gs: JsonObject, key: String): Pair<Int, Int>? {
         val o = gs.o(key) ?: return null
@@ -546,7 +580,13 @@ private object ChlSummaryMapping {
         return if ((da == 1 && dh == 0) || (da == 0 && dh == 1)) periods + PeriodScore(PeriodLabel(PeriodKind.SO, 1), da, dh) else periods
     }
 
-    private fun goals(gs: JsonObject, homeId: String?, headshot: (String) -> String?, label: (Int) -> PeriodLabel?): List<GoalItem> {
+    private fun goals(
+        gs: JsonObject,
+        homeId: String?,
+        headshot: (String) -> String?,
+        label: (Int) -> PeriodLabel?,
+        keepWinner: Boolean,
+    ): List<GoalItem> {
         var away = 0
         var home = 0
         val out = ArrayList<GoalItem>()
@@ -584,7 +624,7 @@ private object ChlSummaryMapping {
                 home = home,
                 clipId = null,
                 headshot = ChlJson.headshot(scorer, headshot),
-                gameWinning = g.flag("game_winning"),
+                gameWinning = keepWinner && g.flag("game_winning"),
             )
         }
         return out

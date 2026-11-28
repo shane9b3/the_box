@@ -93,6 +93,10 @@ class ChlHubEndToEndTest {
                     "gamesummary" to "29239" -> ChlHubFixtures.SUMMARY_OHL_29239
                     "gamesummary" to "1023337" -> ChlHubFixtures.SUMMARY_WHL_1023337
                     "gamesummary" to "32952" -> ChlHubFixtures.SUMMARY_OT_QMJHL_32952
+                    // (CHL live) The three live captures.
+                    "gamesummary" to "29246" -> ChlHubFixtures.SUMMARY_LIVE_OHL_29246
+                    "gamesummary" to "29248" -> ChlHubFixtures.SUMMARY_LIVE_GOALS_OHL_29248
+                    "gamesummary" to "29241" -> ChlHubFixtures.SUMMARY_INT_OHL_29241
                     else -> null
                 }
             }
@@ -138,7 +142,7 @@ class ChlHubEndToEndTest {
     private fun endpoints() = HockeyTechEndpoints.fromOverride(server.url("/").toString())!!
 
     /** The real source (default mappers, real headshot builder) behind the repository's real loop. */
-    private fun TestScope.harness(): H {
+    private fun TestScope.harness(chlLive: Boolean = SportsConstants.CHL_HUB_LIVE_ENABLED): H {
         val mono = MonoClock { testScheduler.currentTime }
         val source = ChlDetailSource(OkHttpClient.Builder().connectTimeout(2, TimeUnit.SECONDS).build(), mono, { endpoints() })
         val calls = CopyOnWriteArrayList<Pair<GameId, GamePhase?>>()
@@ -157,7 +161,7 @@ class ChlHubEndToEndTest {
         store.update(SportsFollowDomain) { SportsFollowDoc(pollPhaseMs = 1_500L) }
         val repo = GameDetailRepositoryImpl(
             fetcher, store, Awake(), Signals(), backgroundScope, mono, { wallBase + testScheduler.currentTime }, Random(3),
-            onTrim = { source.trimMemory() }, chlHub = SportsConstants.CHL_HUB_ENABLED,
+            onTrim = { source.trimMemory() }, chlHub = SportsConstants.CHL_HUB_ENABLED, chlLive = chlLive,
         )
         runCurrent()
         return H(repo, calls, times)
@@ -223,6 +227,51 @@ class ChlHubEndToEndTest {
         // The stars are in: each final is read once in the hour.
         settle(SportsConstants.HUB_CHL_STARS_WAIT_MS)
         assertEquals(3, h.calls.size)
+    }
+
+    /**
+     * (CHL live §15.5, the switch on in the test only) The three live captures over HTTP → the real source and mapper →
+     * the loop: Ready equal to `ChlHubFixtures.live*` and the box from the same parse, one `gamesummary` each, and the
+     * box asked again makes no request.
+     */
+    @Test fun theThreeLiveCapturesFromHttpToReadyAndTheirLiveBoxes() = runTest {
+        val h = harness(chlLive = true)
+        val start = wallBase - 3_600_000L
+        val cases = listOf(
+            Triple(game(League.OHL, "29246", GamePhase.LIVE, start), ChlHubFixtures.liveOhl29246(), ChlHubFixtures.boxLiveOhl29246()),
+            Triple(game(League.OHL, "29248", GamePhase.LIVE, start), ChlHubFixtures.liveGoalsOhl29248(), ChlHubFixtures.boxLiveGoalsOhl29248()),
+            Triple(game(League.OHL, "29241", GamePhase.INTERMISSION, start), ChlHubFixtures.intOhl29241(), ChlHubFixtures.boxIntOhl29241()),
+        )
+        for ((g, expected, box) in cases) {
+            val before = requests.size
+            h.repo.show(g)
+            settle(dwell)
+            assertDetail(expected, h.ready.detail)
+            assertFalse(h.ready.partial || h.ready.failing || h.ready.stale)
+            repeat(3) {
+                val b = async { h.repo.boxScore(g.id) }
+                runCurrent()
+                val got = (b.await() as Fetch.Ok).value
+                assertEquals(onEndpoints(box), got.toString())
+                assertTrue(got.inPlay)
+            }
+            assertEquals("one gamesummary; the box from the same parse, asked three times", 1, requests.size - before)
+            assertEquals("gamesummary", requests.last().url.queryParameter("tab"))
+        }
+        assertEquals(listOf(GamePhase.LIVE, GamePhase.LIVE, GamePhase.INTERMISSION), h.calls.map { it.second })
+        // The break re-reads after 120 s, not 60 s.
+        settle(SportsConstants.HUB_CHL_LIVE_MS)
+        assertEquals(3, h.calls.size)
+        settle(SportsConstants.HUB_CHL_BREAK_MS - SportsConstants.HUB_CHL_LIVE_MS)
+        assertEquals(4, h.calls.size)
+    }
+
+    @Test fun withTheLiveSwitchOffALiveGameMakesNoRequest() = runTest {
+        val h = harness()
+        h.repo.show(game(League.OHL, "29248", GamePhase.LIVE, wallBase - 3_600_000L))
+        settle(dwell + 10 * SportsConstants.HUB_CHL_LIVE_MS)
+        assertEquals(DetailState.BoardOnly(GameId(League.OHL, "29248")), h.state)
+        assertTrue(requests.isEmpty())
     }
 
     @Test fun tablesFailingIsAPartialReadyWithoutRanksThenTheReReadFillsThem() = runTest {
