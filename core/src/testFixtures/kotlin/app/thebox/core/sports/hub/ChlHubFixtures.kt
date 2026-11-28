@@ -416,4 +416,191 @@ object ChlHubFixtures {
             periods = listOf(PeriodScore(PeriodLabel(PeriodKind.REG, 1), 0, 1), PeriodScore(PeriodLabel(PeriodKind.REG, 2), 3, 1), PeriodScore(PeriodLabel(PeriodKind.REG, 3), 1, 2), PeriodScore(PeriodLabel(PeriodKind.OT, 1), 1, 0)),
             periodShots = listOf(PeriodScore(PeriodLabel(PeriodKind.REG, 1), 5, 17), PeriodScore(PeriodLabel(PeriodKind.REG, 2), 11, 4), PeriodScore(PeriodLabel(PeriodKind.REG, 3), 9, 5), PeriodScore(PeriodLabel(PeriodKind.OT, 1), 3, 1)),
         )
+
+    // ------------------------------------------------------------------ live (docs/design/m6-chl-hub.md §15, live commit 0)
+    //
+    // The three live captures (README, "Live captures") as WP-A's mapper must give them under §15.4 rules 1–5 (the
+    // `ChlDetailMapper.summary` KDoc): the phase from the clock (29241 INTERMISSION), no provisional game winner, the score
+    // from `totalGoals`, the box `inPlay` with the periods played so far. WP-B draws these without the real mapper.
+
+    const val SUMMARY_LIVE_OHL_29246 = DIR + "gc-gamesummary-live-ohl-29246.json"
+    const val SUMMARY_LIVE_GOALS_OHL_29248 = DIR + "gc-gamesummary-live-goals-ohl-29248.json"
+    const val SUMMARY_INT_OHL_29241 = DIR + "gc-gamesummary-int-ohl-29241.json"
+
+    private val P1 = PeriodLabel(PeriodKind.REG, 1)
+
+    /** OHL 29246 NIAG @ LDN, 1st period 16:43 left, 0–0: `goals` null, faceoffs 1/5–4/5. */
+    fun liveOhl29246(): GameDetail = GameDetail(
+        id = GameId(League.OHL, "29246"),
+        fetchedPhase = GamePhase.LIVE,
+        serverDateMs = null,
+        awayScore = 0,
+        homeScore = 0,
+        venue = "Canada Life Place",
+        gameStats = listOf(
+            StatRow(StatKind.SOG, StatValue.Count(3), StatValue.Count(0)),
+            StatRow(StatKind.POWER_PLAY, StatValue.Fraction(0, 0), StatValue.Fraction(0, 0)),
+            StatRow(StatKind.FACEOFF_PCT, StatValue.Pct(0.2), StatValue.Pct(0.8)),
+            StatRow(StatKind.PIM, StatValue.Count(0), StatValue.Count(0)),
+        ),
+        season = null,
+        periods = listOf(PeriodScore(P1, 0, 0)),
+        goals = emptyList(),
+        stars = emptyList(),
+        leaders = emptyList(),
+        goalies = null,
+        series = null,
+        recapId = null,
+        condensedId = null,
+        broadcasts = emptyList(),
+        attendance = null,
+    )
+
+    /** The box of [liveOhl29246]: Haffner (SA 0, no SV%) and Cooke (3/3) at 3:17; the dressed backups (0 s) left out. */
+    fun boxLiveOhl29246(): BoxScore =
+        BoxScore(
+            away = TeamBox(
+                skaters = listOf(
+                    SkaterLine("B. Munnings", "RD", 0, 0, 0, 0, 0, null),
+                    SkaterLine("C. Cheynowski", "LD", 0, 0, 0, 0, 0, null),
+                    SkaterLine("A. Hage", "RW", 0, 0, 0, 0, 0, null),
+                    SkaterLine("C. Lewandowski", "LW", 0, 0, 0, 0, 0, null),
+                    SkaterLine("F. Merrill", "C", 0, 0, 0, 0, 0, null),
+                ),
+                goalies = listOf(GoalieLine("C. Haffner", 0, 0, null, "3:17")),
+            ),
+            home = TeamBox(
+                skaters = listOf(
+                    SkaterLine("K. Barch", "LW", 0, 0, 0, 0, 0, null),
+                    SkaterLine("T. Zocco", "C", 0, 0, 0, 0, 0, null),
+                    SkaterLine("E. Van Gorp", "LW", 0, 0, 0, 0, 0, null),
+                    SkaterLine("M. Sokolovskii", "LD", 0, 0, 0, 0, 0, null),
+                    SkaterLine("J. Vandeven", "LD", 0, 0, 0, 0, 0, null),
+                ),
+                goalies = listOf(GoalieLine("B. Cooke", 3, 3, 1.0, "3:17")),
+            ),
+            periods = listOf(PeriodScore(P1, 0, 0)),
+            periodShots = listOf(PeriodScore(P1, 3, 0)),
+            inPlay = true,
+        )
+
+    /**
+     * OHL 29248 OSH @ SOO, 1st period 3:55 left, 1–2: three goals; Hayes's PP goal is flagged `game_winning "1"` by the
+     * feed, which the live mapping drops (§15 L5).
+     */
+    fun liveGoalsOhl29248(): GameDetail = GameDetail(
+        id = GameId(League.OHL, "29248"),
+        fetchedPhase = GamePhase.LIVE,
+        serverDateMs = null,
+        awayScore = 1,
+        homeScore = 2,
+        venue = "GFL Memorial Gardens",
+        gameStats = listOf(
+            StatRow(StatKind.SOG, StatValue.Count(8), StatValue.Count(11)),
+            StatRow(StatKind.POWER_PLAY, StatValue.Fraction(0, 1), StatValue.Fraction(1, 1)),
+            StatRow(StatKind.FACEOFF_PCT, StatValue.Pct(0.6111111111111112), StatValue.Pct(0.3888888888888889)),
+            StatRow(StatKind.PIM, StatValue.Count(2), StatValue.Count(2)),
+        ),
+        season = null,
+        periods = listOf(PeriodScore(P1, 1, 2)),
+        goals = listOf(
+            GoalItem(P1, "2:27", Side.HOME, "A. Milojevic", "Milojevic", 4, listOf("Kaczynski", "Licastro"), Strength.EV, emptyNet = false, away = 0, home = 1, clipId = null, headshot = "https://headshots.test/ohl/9818.jpg", gameWinning = false),
+            GoalItem(P1, "9:31", Side.AWAY, "H. Franssen", "Franssen", 5, listOf("Timmerman", "Costello"), Strength.EV, emptyNet = false, away = 1, home = 1, clipId = null, headshot = "https://headshots.test/ohl/9088.jpg", gameWinning = false),
+            GoalItem(P1, "16:05", Side.HOME, "T. Hayes", "Hayes", 12, listOf("Fitzgerald", "Daley Jr"), Strength.PP, emptyNet = false, away = 1, home = 2, clipId = null, headshot = "https://headshots.test/ohl/9017.jpg", gameWinning = false),
+        ),
+        stars = emptyList(),
+        leaders = emptyList(),
+        goalies = null,
+        series = null,
+        recapId = null,
+        condensedId = null,
+        broadcasts = emptyList(),
+        attendance = null,
+    )
+
+    /** The box of [liveGoalsOhl29248]: Cholette SA 11 SV 9 and Camputaro SA 8 SV 7, both 16:05; `plusminus` "+1" read as 1. */
+    fun boxLiveGoalsOhl29248(): BoxScore =
+        BoxScore(
+            away = TeamBox(
+                skaters = listOf(
+                    SkaterLine("L. Diplacido", "RD", 0, 0, 0, -1, 0, null),
+                    SkaterLine("L. Funck", "LD", 0, 0, 0, 0, 0, null),
+                    SkaterLine("B. Rogowski", "RW", 0, 0, 0, 0, 0, null),
+                    SkaterLine("A. Timmerman", "LD", 0, 1, 1, 1, 0, null),
+                    SkaterLine("H. Franssen", "C", 1, 0, 1, 1, 2, null),
+                ),
+                goalies = listOf(GoalieLine("J. Cholette", 11, 9, 0.8181818181818182, "16:05")),
+            ),
+            home = TeamBox(
+                skaters = listOf(
+                    SkaterLine("O. Turner", "RD", 0, 0, 0, 0, 1, null),
+                    SkaterLine("L. Moore", "RD", 0, 0, 0, -1, 0, null),
+                    SkaterLine("C. Ashcroft", "LD", 0, 0, 0, -1, 0, null),
+                    SkaterLine("N. Long", "LW", 0, 0, 0, 0, 0, null),
+                    SkaterLine("T. Hayes", "RW", 1, 0, 1, -1, 1, null),
+                ),
+                goalies = listOf(GoalieLine("W. Camputaro", 8, 7, 0.875, "16:05")),
+            ),
+            periods = listOf(PeriodScore(P1, 1, 2)),
+            periodShots = listOf(PeriodScore(P1, 8, 11)),
+            inPlay = true,
+        )
+
+    /**
+     * OHL 29241 NB @ BRAM in the 1st intermission (status 2, period 1, clock 0:00; no intermission flag), 0–0: `goals` null.
+     * The mapper calls it INTERMISSION from the clock; the panel still times by the board's phase.
+     */
+    fun intOhl29241(): GameDetail = GameDetail(
+        id = GameId(League.OHL, "29241"),
+        fetchedPhase = GamePhase.INTERMISSION,
+        serverDateMs = null,
+        awayScore = 0,
+        homeScore = 0,
+        venue = "CAA Centre",
+        gameStats = listOf(
+            StatRow(StatKind.SOG, StatValue.Count(8), StatValue.Count(7)),
+            StatRow(StatKind.POWER_PLAY, StatValue.Fraction(0, 2), StatValue.Fraction(0, 1)),
+            StatRow(StatKind.FACEOFF_PCT, StatValue.Pct(0.375), StatValue.Pct(0.625)),
+            StatRow(StatKind.PIM, StatValue.Count(2), StatValue.Count(4)),
+        ),
+        season = null,
+        periods = listOf(PeriodScore(P1, 0, 0)),
+        goals = emptyList(),
+        stars = emptyList(),
+        leaders = emptyList(),
+        goalies = null,
+        series = null,
+        recapId = null,
+        condensedId = null,
+        broadcasts = emptyList(),
+        attendance = null,
+    )
+
+    /** The box of [intOhl29241]: McIvor 7/7 and Ahmajarvi 8/8, both 20:00 (a full period). */
+    fun boxIntOhl29241(): BoxScore =
+        BoxScore(
+            away = TeamBox(
+                skaters = listOf(
+                    SkaterLine("J. Daigneault", "LD", 0, 0, 0, 0, 0, null),
+                    SkaterLine("A. Enright", "LD", 0, 0, 0, 0, 0, null),
+                    SkaterLine("K. Greer", "RD", 0, 0, 0, 0, 1, null),
+                    SkaterLine("O. Konobelj", "LD", 0, 0, 0, 0, 1, null),
+                    SkaterLine("D. Savin", "C", 0, 0, 0, 0, 1, null),
+                ),
+                goalies = listOf(GoalieLine("M. McIvor", 7, 7, 1.0, "20:00")),
+            ),
+            home = TeamBox(
+                skaters = listOf(
+                    SkaterLine("P. Green", "RD", 0, 0, 0, 0, 0, null),
+                    SkaterLine("R. Gee", "LD", 0, 0, 0, 0, 0, null),
+                    SkaterLine("G. Carcone", "LW", 0, 0, 0, 0, 0, null),
+                    SkaterLine("K. Ardagh", "RW", 0, 0, 0, 0, 1, null),
+                    SkaterLine("A. Nanubhai", "C", 0, 0, 0, 0, 0, null),
+                ),
+                goalies = listOf(GoalieLine("O. Ahmajarvi", 8, 8, 1.0, "20:00")),
+            ),
+            periods = listOf(PeriodScore(P1, 0, 0)),
+            periodShots = listOf(PeriodScore(P1, 8, 7)),
+            inPlay = true,
+        )
 }

@@ -891,3 +891,543 @@ that file is a 404. The host has no transparent version larger than 50 px. So a 
 `.png` is retried once as the same file with `.jpg`, with `WhiteKnockout` ahead of `ChlLogoCheck`: near-white reachable from
 the picture's edge becomes transparent, enclosed whites stay. A JPEG that is not on white stays opaque and is still refused.
 Same host and folder as before; the league's website (behind bot protection) is not used.
+
+---
+
+## 15. Live screen (design, 2026-11-28)
+
+**Status:** reconciled with `docs/review/2026-11-28-chl-live-design-review.md` (go, with changes) under the lead rulings of
+2026-11-28 (§15.1).
+- Live commit 0 is built (§15.8), with `CHL_HUB_LIVE_ENABLED` still `false`.
+- WP-A and WP-B are not started.
+- §15 supersedes §7.
+- Judged from the three live captures (`gc-gamesummary-live-ohl-29246.json`, `…-live-goals-ohl-29248.json`,
+  `…-int-ohl-29241.json`) and the code at v0.1.24 (b43bf18e). No network request, emulator or adb was used.
+
+### 15.0 Decisions at a glance
+
+| # | Decision |
+|---|---|
+| L1 | **Live reads `feed=gc&tab=gamesummary`**, one path for live, break and final (`ChlDetailSource.summary`), through the existing repository loop. No new endpoint, and no Firebase read for the hub. |
+| L2 | **Panel, NHL shape:** TEAM STATS rows (SOG · Power play · Faceoff % · PIM, plus Hits in the QMJHL); the summary "Latest goal" + "Periods"; three slots: Follow/Retry · Channels · Goals (n). |
+| L3 | **Box score is offered while live**, from a "Box score so far" row at the end of the live Goals sheet. It comes from the same parse, so it costs no request. It refreshes while open and never stands in for the final's box (R1, R2). |
+| L4 | **No power-play state in the panel** (owner Q4, R5). The countdown row goes; the followed game's score bug keeps its own. No goalies-in-net row (R5). |
+| L5 | **The feed's provisional game-winning flag is ignored while live.** 29248 marks Hayes's 1st-period goal `game_winning "1"`. The mapper keeps the flag only in a FINAL body. |
+| L6 | **Headline score:** while live, the pair (board or detail) with the greater total goals; the board's on a tie. The score never goes backwards (R3). |
+| L7 | **The cadence is ours, not the feed's:** 60 s in play, 120 s in a break, at least 5 min once the game is more than 4 h past its start. The cap is inside `DetailPollPolicy`, so poll, staleness and box freshness agree (R4). Zero while the hub is closed or the gate is shut. |
+| L8 | **Kill switch:** `SportsConstants.CHL_HUB_LIVE_ENABLED`. It is `false` in live commit 0; the integration sets it `true` once the WHL and QMJHL live captures exist (R7). Off, everything is exactly v0.1.24. |
+
+### 15.1 Lead rulings (2026-11-28)
+
+| # | Ruling |
+|---|---|
+| R1 | **Slots.** Three live slots, as the panel requires: Follow/Retry · Channels · Goals (n). Box score **is** offered while live, from a "Box score" row at the end of the live Goals sheet. For a live CHL game the Goals slot is **always enabled**, even at 0 goals; the sheet then shows a "No goals yet" line and the Box score row. Back from the box score closes to the panel; no sheet stack is built. Final games keep today's slots. |
+| R2 | **Live box contract** (review B2 in full). One `gamesummary` path gives a box for live, break and final. `box()` allows LIVE and INTERMISSION. A box parsed while live never answers once the game is final. An open sheet refreshes from the saved box on each new read, with no extra request, keeping its tab and focused row. The live line score's total is the sum of the periods. §15.4 says exactly what the live box shows: the line score so far, skaters, and goalie lines with no "in net" marker. |
+| R3 | **Headline score.** While live, whichever of the board's and the detail's pairs has the greater total goals; a tie goes to the board. Tested both ways. The receive-time rule is dropped for the CHL. |
+| R4 | **Stuck game.** The 4 h cap goes into `DetailPollPolicy`, so the Box score path honours it. While no read is due, the sheet answers from the saved box. |
+| R5 | Goalies in net and a power-play marker stay out. O8 and O10 are closed; L4 stands. |
+| R6 | All the review's non-blocking items are accepted: the shootout string fits one line; a body that is final before the board never shows a live layout over a final detail; `started` comes from the feed; the clock-chip / stats disagreement after a period change is stated; `max-age=60` is not assumed while live (the cadence is ours); and the missing tests are added. |
+| R7 | **WHL and QMJHL live captures:** the lead captures them when games are on. Until then the defensive defaults stand: a row whose values are absent is omitted for that league, never shown as zero. |
+
+How the review was taken up:
+
+| Review item | Where |
+|---|---|
+| B1: four slots do not fit | R1: three slots; Box score from the Goals sheet (§15.3, §15.4) |
+| B2: the live box contract | R2: §15.4 (what it shows, the refresh, the line-score total); §15.5 (the source path, `box()`, the slot-phase rule); `BoxScore.inPlay` (commit 0) |
+| B3: the score going backwards | R3: §15.3 headline; the `HubLeagueUi.liveHeadline` seam (commit 0); the mapper still fills the live score |
+| B4: the cap and the box path | R4: `DetailCadence.liveMaxMs` and `sinceStartMs` in `DetailPollPolicy` (commit 0); §15.5 |
+| N1: the shootout line | `sports_hub_shootout_live`, "Shootout in progress." (one line) |
+| N2: the body final before the board | §15.3, "Final detail on a live board" |
+| N3: `started` | mapper rule 1 (§15.5) |
+| N4: `max-age` measured on finals only | L7, O1 |
+| N5: the clock chip vs the stats | §15.3, "What can trail the headline" |
+| N6: `ChlHubRealMapperTest` | §15.9: WP-B uses the fakes only; the lead adds the live real-mapper cases at integration |
+| N7: the tests | §15.9 |
+| N8: ruling 2 | R5 |
+| N9: the Shots fallback can step back once | accepted (§15.3) |
+
+### 15.2 What the live feed and today's code give (fact-find)
+
+Checked in each of the three captures (`gs` = `GC.Gamesummary`):
+
+| Field | 29246 (1st, 16:43 left, 0–0) | 29248 (1st, 3:55 left, 1–2) | 29241 (1st intermission, 0–0) | Used for |
+|---|---|---|---|---|
+| `meta.status` / `final` / `started` | "2" / "0" / "1" | same | same (no intermission flag) | phase (classify) |
+| `meta.period`, `meta.game_clock` | "1", "00:16:43" | "1", "00:03:55" | "1", "00:00:00" | phase (classify), break detection in the mapper |
+| `meta.pending_final` | "0" | "0" | "0" | not read (unverified) |
+| `totalShots` | 3–0 | 8–11 | 8–7 | SOG row |
+| `totalShotsOn` | 3–0 | **1–2** | 5–5 | never read (not SOG: 29248 has 8–11 shots) |
+| `powerPlayGoals` / `powerPlayCount` | 0/0 – 0/0 | 0/1 – 1/1 | 0/2 – 0/1 | Power play row |
+| `totalFaceoffs` won/att | 1/5 – 4/5 | 11/18 – 7/18 | 6/16 – 10/16 | Faceoff % row |
+| `pimTotal` | 0–0 | 2–2 | 2–4 | PIM row |
+| `totalHits` | 0–0 | 0–0 | 0–0 | QMJHL only (the OHL does not track hits; a QMJHL live value is **unverified**) |
+| `goals` | **null** | 3 rows | **null** | Latest goal, Goals sheet |
+| `goals[].game_winning` | – | "1" on goal 3 (provisional) | – | ignored live (L5) |
+| `goalsByPeriod` / `shotsByPeriod` | 0–0 / 3–0 | 1–2 / 8–11 | 0–0 / 8–7 | Periods line and the box line score; only the periods played so far are listed (key "1" only) |
+| `totalGoals` | 0–0 | 1–2 | 0–0 | the live score (R3) |
+| `penalties` | null | 2 rows (`pp "1"`) | 3 rows | not read (L4) |
+| `*_team_lineup.players` | trimmed to 5 per side | same | same | the live box's skaters |
+| `*_team_lineup.goalies` | Haffner 197 s SA 0, Cooke 197 s 3/3; backups 0 s | Cholette 965 s 11/9, Camputaro 965 s 8/7 | McIvor 1200 s 7/7, Ahmajarvi 1200 s 8/8 | the live box's goalies (`seconds > 0`) |
+| `mvps` | `[null,null,null]` | same | same | none live |
+| `meta.attendance` | "" | "" | "" | none live (the caption is the venue) |
+| `venue` | "Canada Life Place" | "GFL Memorial Gardens" | "CAA Centre" | media caption |
+| `meta.shootout`, `shootoutDetail` | "0", `[]` | same | same | shootout flag |
+
+Facts from the code:
+- **The hub card is the day board's snapshot,** not the followed one (`SportsViewModel.bodyOf`). For the CHL that is
+  `gamesbydate`, cached up to 240 s (`HockeyTechScoreSource.BOARD_CACHE_MS`), plus the Firebase overlay (`runningclock`
+  + `goalssummary`, each day poll, 30 s live).
+  - The hub's clock and score are ≤ 30 s old.
+  - Its Shots are up to about 4.5 min old, so a 60 s `gamesummary` is fresher for the stats.
+- **The board snapshot has no `powerPlay`.** `HockeyTechMapper.boardGame` and `overlayGame` never set it, so
+  `ChlHubUi.boardRows`' countdown row cannot show in the hub today. Dropping it (L4) removes dead code.
+- **Phase timing.** `DetailPollPolicy.effectivePhase` ranks LIVE and INTERMISSION equal.
+  - The board's phase (overlay, 30 s, with the running flag) decides between them.
+  - The detail's phase wins only when it is FINAL.
+  - A break → play change reaches the repository through `SportsViewModel.followPhase`, so the next read is due at once.
+
+### 15.3 Panel content, in order
+
+**Scope.**
+- Geometry is unchanged (720 × 864, inner 664, `HubPanelPlan`), and so are the text styles (≥ 22 design px).
+- "Live" means the board phase is LIVE or INTERMISSION, with `CHL_HUB_ENABLED` and `CHL_HUB_LIVE_ENABLED` both on.
+- **A usable detail** is `m.detail` whose `fetchedPhase` is LIVE, INTERMISSION or FINAL. A pre-game detail still cached
+  from before puck drop does not count: the panel shows the loading form until the first live read (≤ 15 s,
+  `phaseChangeFloorMs`).
+
+**Headline (R3).**
+- The pill (period and clock, or the break) comes from the board.
+- The score comes from `ChlHubUi.liveHeadline`: the board's pair when the detail has none; otherwise the pair with the
+  greater `away + home`; on equal totals, the board's.
+- A cached or late body can therefore never move the score backwards. A board that lags the detail (the overlay
+  failing) is overtaken by it.
+- The mapper fills the detail's pair from `totalGoals`. In a shootout the pair is null, so the board's shows.
+- The NHL and the NFL keep the default rule (`HubLeagueUi.liveHeadline`, the receive-time rule moved verbatim in
+  commit 0).
+
+**Rows** (header "TEAM STATS"). A row appears only when the detail carries it. A value the body lacks is omitted for
+that league, never shown as zero (R7). This is the final's `finalRows` rule, so the panel never draws a zero for an
+untracked stat.
+
+| # | Row | Source (`gs`) | Format | When |
+|---|---|---|---|---|
+| 1 | Shots on goal | `totalShots` | count | always; without a detail SOG, the board's Shots (`extras`) |
+| 2 | Power play | `powerPlayGoals` / `powerPlayCount` | "0/1" | both present |
+| 3 | Faceoff % | `totalFaceoffs.*.won / att` | "61.1%" | both `att > 0` (from the first read after the opening faceoff) |
+| 4 | Penalty minutes | `pimTotal` | count, lower is better | present |
+| 5 | Hits | `totalHits` | count | QMJHL only (`CHL_HITS_LEAGUES`), when present |
+
+Worked examples (fixtures, away first; `ChlHubFixtures.live*`):
+
+| Game | SOG | PP | FO% | PIM |
+|---|---|---|---|---|
+| 29246 NIAG @ LDN | 3–0 | 0/0–0/0 | 20.0%–80.0% | 0–0 |
+| 29248 OSH @ SOO | 8–11 | 0/1–1/1 | 61.1%–38.9% | 2–2 |
+| 29241 NB @ BRAM (break) | 8–7 | 0/2–0/1 | 37.5%–62.5% | 2–4 |
+
+**Summary** (at most two lines; line 1 is one line, so line 2 keeps its place):
+
+| Case | Line 1 | Line 2 |
+|---|---|---|
+| Goals listed | the last goal on one line (below) | "Periods · 1st 1–2" |
+| No goal yet (29246, 29241) | "Periods · 1st 0–0" | none |
+| Shootout in progress (board `periodKind == SO`, or the body's shootout flag) | "Shootout in progress." (`sports_hub_shootout_live`, one line at every size) | "Periods · …" without an SO column |
+| No usable detail, the read failed, the board's Shots shown | the failure text (reason and next step), wrapping, as the final does | – |
+
+The latest-goal line uses the final's `winningGoalLine` rule, generalised, with the labels "Latest goal" and "Latest"
+(`sports_hub_summary_latest_goal_short`). It takes the first form that fits, and a shortened line is spoken as the full
+sentence:
+1. "Latest goal · Hayes (12th) from Fitzgerald and Daley Jr, 1st period 16:05."
+2. "Latest · Hayes (12) from Fitzgerald and Daley Jr, 1st 16:05"
+3. "Latest · Hayes (12), 1st 16:05"
+
+**Media.** The matchup art with the venue as caption (`d.venue`, else the board's). There is no poster, play disc or
+"Goal videos" caption.
+
+**Note line.** The shared "Stats from 8:12 PM" when the detail is stale or failing. Stale means older than 2 × the
+interval: 120 s in play, 240 s in a break, 10 min for a stuck game.
+
+**What can trail the headline** (N5, accepted):
+- The Goals count, the Latest goal line, the Periods line and the box can trail the headline by one read (≤ 60 s plus
+  the body's age).
+- After a period change, the pill may read "2nd 19:12" while the Periods line still shows the 1st only. The note only
+  appears after 2 × the interval.
+- The Shots row can step back once when it switches from the board's fallback to the detail (N9).
+
+**Slots** (three, R1):
+
+| Slot | Live |
+|---|---|
+| 1 | Follow / Following; Retry in its place while a retryable failure stands (the shared `first(c)` rule) |
+| 2 | Channels (shared) |
+| 3 | **Goals (n)**, always enabled (`slotFor(GOALS)` while live). The label is GOALS_N with the count when `d.goals` is non-empty, else GOALS. It opens the live Goals sheet even while loading or after a failure: the sheet then says why, and still offers the box. |
+
+`ChlHubUi.refreezeOnPhaseChange` becomes `enabled && liveEnabled`, as the NFL's. With focus in the panel, a pre-game →
+live or live → final change re-freezes the set to the new phase's slots. The final's slots are today's.
+
+**Final detail on a live board** (N2). The body can say final up to 30 s before the board does. Then the usable
+detail's `fetchedPhase` is FINAL, and:
+- `ChlHubUi` draws the **final** rows and summary from it (game-winning goal, stars);
+- the Goals sheet shows the final's rows, with the game-winning tag;
+- the slots stay the live set until the board turns final, then re-freeze;
+- a live layout is never drawn over a final detail.
+
+**Intermission.** The same rows and slots. The pill says it is a break, and the stats are the period's end. With
+`goals` null (29241) there is no Latest goal line, and the Goals sheet shows "No goals yet" and the Box score row.
+
+**Not shown** (R5): goalies in net, a power-play state or marker, three stars and attendance (all empty live).
+
+### 15.4 Sheets while live
+
+**Goals sheet** (`GoalsSheet.kt`, `ChlHubUi.scoringRows`):
+1. The goals in feed order: the final's rows with the CHL's lines, but with no "Game-winning goal" tag (L5) and no
+   catch-up rows.
+2. With no goal yet, one non-focusable line, `sports_hub_goals_none_live_chl`: "No goals yet. Goals show here as the
+   OHL posts them." While loading or failed, the existing `_loading_chl` / `_failed_chl` reason takes its place.
+3. Last, **"Box score so far"** (`sports_hub_row_box_score_live`), a focusable row of a new `ScoringRow` kind. OK on it
+   replaces the Goals sheet with the Box score sheet. Back from the Box score closes to the panel, with focus on the
+   Goals slot. No sheet stack is kept.
+
+29248's sheet:
+1. A. Milojevic (4) · "1st 2:27 · SOO leads 1–0 · Kaczynski, Licastro"
+2. H. Franssen (5) · "1st 9:31 · Tied 1–1 · Timmerman, Costello"
+3. T. Hayes (12) · PP · "1st 16:05 · SOO leads 2–1 · Fitzgerald, Daley Jr"
+4. Box score so far
+
+**Box score while live** (`BoxScoreSheet.kt`; the box has `BoxScore.inPlay` set):
+
+| Part | Live content | 29248 |
+|---|---|---|
+| Line score | Goals and Shots rows for the periods played so far only, with no "–" padding for later periods. While `inPlay`, **T is the sum of the periods**, not the board's score. | Goals OSH 1 · T 1, SOO 2 · T 2; Shots 8 · T 8, 11 · T 11 |
+| Skaters | as at the final: G, A, P, +/-, SOG; the TOI column hidden (no league sends it) | e.g. H. Franssen, C, 1 0 1, +1, 2 |
+| Goalies | lineup goalies with `seconds > 0`, one line per goalie with the stints added: SA, SV, SV%, TOI. **No "in net" marker.** | J. Cholette 11 · 9 · .818 · 16:05; W. Camputaro 8 · 7 · .875 · 16:05 |
+| Note | the shared "Stats from 8:12 PM" while the detail is stale or failing | – |
+
+The other two captures:
+- 29246: Haffner SA 0 (SV% "–") and Cooke 3/3, both at 3:17; the backups (0 s) are left out.
+- 29241: McIvor 7/7 and Ahmajarvi 8/8, both at 20:00.
+
+**Refresh while open.**
+- While a CHL Box score sheet is open on a game in play, the view model re-asks `boxScore(id)` on each new
+  `DetailState.Ready.fetchedAtMono` of that game.
+- The repository answers from the saved box with **no request** (§15.5).
+- A failed answer keeps the box on screen and sets the note.
+- The sheet keeps its tab (away/home) and focused row across an update. Its focus requesters are keyed by a stable row
+  key (side, section, name) and are not rebuilt when `rows.size` changes, for example when a second goalie gets
+  seconds.
+- This is gated on the CHL and on `inPlay`, so NHL and NFL behaviour and pixels do not move.
+
+**At the final.**
+- A box parsed live never answers once the effective phase is FINAL (§15.5).
+- An open sheet keeps the last live box, with T still the sum of its periods, until the final read's Ready (15 s after
+  the board turns final). Its refresh then brings the final box.
+
+The Matchup sheet is not offered live. The Channels sheet is as today.
+
+### 15.5 Data path, cadence and budget
+
+**Source** (`ChlDetailSource`).
+- `detailAnswer` with LIVE, INTERMISSION or FINAL goes down one path, `summary(id)`: today's `final(id)`, renamed. It
+  makes one `gamesummary` GET with the existing URL, cap and error mapping, and answers
+  `DetailAnswer(fetch, landingFailed = false, box = Fetch.Ok(box), partial = false)`.
+- So a live-hinted read that comes back status 4 is already a complete final (detail + box).
+- POSTPONED and null: `Failed(HTTP_OTHER)` without a request, as today.
+- The log line stays `"{league} chl-detail → state"`, host only.
+
+**Mapper** (`ChlSummaryMapping.map`; the rules are frozen in `ChlDetailMapper.summary`'s KDoc by commit 0):
+1. `classify` gets `feedPeriod = meta.period`, `remainingS` = `meta.game_clock` parsed, `started = meta.started`,
+   `running = false`, `away`/`home` = `totalGoals`.
+   - This gives INTERMISSION for 29241, and LIVE for 29246 and 29248.
+   - A status-3 body with `started "1"` reads LIVE, as the board treats it.
+   - Status 4/5 and `meta.final` are FINAL, as before.
+2. `gameWinning` only in a FINAL body.
+3. The added shootout column only in a FINAL body.
+4. `awayScore`/`homeScore` = `totalGoals` in a LIVE / INTERMISSION body without a shootout flag; null otherwise.
+5. `BoxScore.inPlay` = the phase is not FINAL.
+
+**Repository** (`GameDetailRepositoryImpl`).
+- `chlLive`: a constructor flag defaulted from `CHL_HUB_LIVE_ENABLED`, like `chlHub`. On, `boardOnly()` leaves LIVE and
+  INTERMISSION to the loop. POSTPONED stays BoardOnly. Off, today's behaviour.
+- `sinceStartMs = wallNow − game.startUtcMs` is passed to every `DetailPollPolicy.intervalMs` / `nextAt` / `isStale` /
+  `staleAt` call for the CHL. The R4 cap then holds for the poll, the stale note and the box freshness alike.
+- `box()` for the CHL, by effective phase:
+
+  | Effective phase | Answer |
+  |---|---|
+  | SCHEDULED, PRE, POSTPONED | `Failed(HTTP_OTHER)`, no request (as today). |
+  | LIVE, INTERMISSION | The saved box, when one exists and no read is due (`policyNextAt` null or after now). The saved box also answers while backing off (failures > 0), and the sheet shows the note: never an error over good numbers. Otherwise the caller waits for the read in flight, or for the one it forces. With no saved box while failing: `Failed`, as today. |
+  | FINAL | A saved box with `inPlay == false`, at any age (as today). A saved `inPlay` box **never** answers: the caller waits for the in-flight or forced final read. While failing with no final box: `Failed`, and the sheet shows Retry. |
+
+- A live read in flight when the board turns FINAL completes normally.
+  - If it came back still live, `lagging()` forces the final read 15 s later: at most one extra read.
+  - If it came back final, it is the final answer, box included, and no second read is made.
+
+**Cadence** (`DetailCadence.CHL`, set in commit 0):
+
+| Effective phase | Next read |
+|---|---|
+| LIVE | `lastOk + HUB_CHL_LIVE_MS` (60 s, not aligned). This is our cadence: the feed's `max-age=60` was measured on finals only, so a read may return a body up to that old (O1). |
+| INTERMISSION | `lastOk + HUB_CHL_BREAK_MS` (120 s). When play resumes, `lastOk + 60 s` is already past, so the next read is at once. |
+| PRE/SCHEDULED → LIVE | the 15 s `phaseChangeFloorMs`, then 3 lag tries, then 60 s |
+| LIVE → FINAL | the final path: the 15 s floor, then the stars wait |
+| LIVE / INTERMISSION with `sinceStartMs > HUB_CHL_LIVE_MAX_MS` (4 h) | at least `HUB_DETAIL_IDLE_MS` (5 min), inside `intervalMs` (`DetailCadence.liveMaxMs`) |
+
+- **Focus.** No focus term: the panel shows the shown card's game whether focus is on the cards or in the panel.
+- **Zero requests** when:
+  - the hub closes (`onLeft` → `show(null)`), or the user tunes from the panel (also `onLeft`);
+  - the app leaves the foreground, the screen sleeps, Sports is off, or the device is offline.
+
+  A card change cancels the old game's call.
+- **Back-off,** as for every detail read:
+  - `SportsTiming.backoffAt` with jitter;
+  - 429 honours `Retry-After`;
+  - REFUSED waits at least 300 s;
+  - Retry is ignored meanwhile.
+- **Partial answers.** A live answer is never partial, so `HUB_CHL_PARTIAL_RETRIES` never applies.
+
+**Request budget** (v0.1.24 live = 0):
+
+| Situation | Requests | Wire (gzip, **inferred** from the finals' 5.0–6.2 KB) |
+|---|---|---|
+| Panel open on a live game, in play | **1 / min** | ≤ 6 KB/min, ≈ 360 KB/h |
+| In an intermission | 0.5 / min (≈ 9 per 18-min break) | ≈ 50 KB per break |
+| A whole game with the panel open (≈ 95 min in play + 2 breaks) | ≈ 115 | ≈ 650 KB |
+| Live Goals sheet and live Box score, open and refreshing | **0 extra** (the saved box) | 0 |
+| A stuck game past start + 4 h | 1 / 5 min | small |
+| Hub closed, tuned away, app in the background, Sports off, screen off | 0 | 0 |
+| Browsing live cards | 1 per card held past the dwell, then 1 / min for the one shown | small |
+| The followed game | unchanged (the Firebase poll is separate) | – |
+
+Why this number: one request a minute buys every live row, the goal list, the period line and the box. Nothing cheaper
+gives PP, faceoffs, PIM and the goals: the board has none of them, and Firebase is the follow's.
+
+**Partial or failed read:**
+
+| State | Panel | Goals sheet | Box score |
+|---|---|---|---|
+| Loading, no usable detail | the board's Shots row if any, else the blank loading rows | the loading reason + the Box score row | waits for the read |
+| Failed, nothing cached | the board's Shots row with the failure text as the summary; without board shots, the error in place of the rows; Retry in slot 1 when retryable | the failed reason + the Box score row | `sports_hub_error_box_score_chl` with Retry |
+| Failed, with a cached live detail | the cached rows and summary, with the "Stats from" note | the cached goals | the saved box, with the note |
+| BAD_BODY / REFUSED / 429 / offline | the existing `failureText(HOCKEYTECH)` texts | as above | as above |
+
+### 15.6 Known unknowns and the defensive behaviour
+
+| Case | Not captured | Behaviour |
+|---|---|---|
+| Overtime (period 4; playoffs 5, 6…) | a live OT body | Labels by the existing rule (OT, 2OT): "Periods · … · OT 0–0", and an OT column in the live box. A playoff OT that ends tied at 0:00 is classified by the board, which knows `playoff`. |
+| Shootout in progress | `shootoutDetail`, `meta.shootout` live, `totalGoals` | Line 1 is "Shootout in progress.", with no SO column (rule 3). The detail carries no score, so the board's shows. Shootout goal rows are dropped (C2). The live box has no SO column. |
+| Empty net / pulled goalie | a live body during a pull | No panel element depends on it. Goal rows keep "EN". The box's goalie line adds the stints, with no in-net marker. |
+| Postponed before the start | the CHL status (§13 b) | Never live, so no live read. |
+| Suspended mid-game, board stuck at LIVE | any capture | 60 s reads until start + 4 h, then 5 min. The box answers from the saved box while no read is due (R4). |
+| `pending_final "1"` | a sample | Read as live until the board's or the body's final flag. |
+| Playoffs | a playoff live body | The same panel; nothing live uses ranks or the series. |
+| Body final before the board | – | The final layout from the final detail (§15.3); the slots re-freeze when the board turns final. |
+| Board live, body still status 1 | – | `fetchedPhase` is SCHEDULED, so there is no usable detail (loading). Re-reads every 15 s ×3, then every 60 s. |
+| WHL / QMJHL live fields | no capture (R7) | A row whose value is absent is omitted for that league. WHL SOG from `totalShots`, never `totalShotsOn`. QMJHL Hits only when `totalHits` is present. |
+
+### 15.7 Changes, file by file
+
+| Module | File | Change | Owner |
+|---|---|---|---|
+| core | `sports/SportsConstants.kt` | `HUB_CHL_LIVE_MS`, `HUB_CHL_BREAK_MS`, `HUB_CHL_LIVE_MAX_MS`; the `CHL_HUB_LIVE_ENABLED` KDoc (still `false`) | C0 ✓ |
+| core | `sports/hub/DetailPollPolicy.kt` | `DetailCadence.breakMs` and `liveMaxMs` (appended, null for the NHL and NFL); `sinceStartMs` on `intervalMs` / `nextAt` / `isStale` / `staleAt` (defaulted null); `CHL` 60 s / 120 s / 4 h | C0 ✓ |
+| core | `sports/hub/HubContracts.kt` | `BoxScore.inPlay: Boolean = false`; the KDoc of `GameDetail.awayScore`, `DetailState.BoardOnly` and `GameDetailRepository.boxScore` (the live box contract) | C0 ✓ |
+| core | `sports/hub/ChlDetailMapper.kt` | the KDoc of rules 1–5 (C0 ✓); the rules' code (WP-A) | C0 / WP-A |
+| core | `testFixtures/.../hub/ChlHubFixtures.kt` | the live paths; `liveOhl29246`, `liveGoalsOhl29248`, `intOhl29241` and their boxes (`boxLive…`, `boxInt…`) | C0 ✓ |
+| data | `ChlDetailSource.kt` | one `summary(id)` path, with a box, for LIVE / INTERMISSION / FINAL | WP-A |
+| data | `GameDetailRepositoryImpl.kt` | `chlLive`; `boardOnly`; `sinceStartMs`; `box()` per §15.5 | WP-A |
+| tools | `fakepanel/sports_chl.py`, `test_sports_chl.py` | the live `gamesummary` (§15.10) | WP-A |
+| ui | `HubLeagueUi.kt` | `liveHeadline(...)`, with the NHL rule as its default | C0 ✓ |
+| ui | `SportsViewModel.kt` | calls `liveHeadline`, behaviour unchanged (C0 ✓); opening Box score from the Goals sheet, the box refresh on Ready, the note (WP-B) | C0 / WP-B |
+| ui | `ChlHubUi.kt` | the `liveEnabled` read-through (C0 ✓); the live rows, summary and slots, `slotFor(GOALS)`, `refreezeOnPhaseChange`, the `liveHeadline` override, the live `scoringRows`, the final-detail-on-a-live-board rule (WP-B) | C0 / WP-B |
+| ui | `GoalsSheet.kt` | the "No goals yet" line; the `ScoringRow` Box score row and its action | WP-B |
+| ui | `BoxScoreSheet.kt` | T = the sum of the periods while `inPlay`; stable row keys (focus and tab kept); the note line | WP-B |
+| ui | `SportsScreen.kt` | passes the Goals sheet's Box score action and the Box score note | WP-B |
+| ui | `res/values/strings_sports_hub.xml` | `sports_hub_summary_latest_goal_short`, `sports_hub_goals_none_live_chl`, `sports_hub_row_box_score_live`, `sports_hub_shootout_live` | C0 ✓ |
+
+### 15.8 Live commit 0 (built 2026-11-28, uncommitted; the lead commits)
+
+Everything WP-A and WP-B meet on is frozen. Behaviour is unchanged, because `CHL_HUB_LIVE_ENABLED` is false.
+
+- **Policy:**
+  - `DetailCadence.breakMs` and `liveMaxMs`, plus `sinceStartMs`, with the CHL at 60 s / 120 s / 4 h.
+  - The NHL and the NFL leave the new fields null, so their numbers are unchanged.
+  - No caller passes `sinceStartMs` yet; WP-A adds that.
+- **Contract:**
+  - `BoxScore.inPlay`.
+  - The live box contract, in `GameDetailRepository.boxScore`'s KDoc.
+  - Mapper rules 1–5, in `ChlDetailMapper.summary`'s KDoc.
+- **Fixtures:**
+  - `ChlHubFixtures` holds the three live captures' expected `GameDetail` and `BoxScore`.
+  - `ChlHubContractsTest.theLiveFakesMatchTheCaptures` checks them against today's mapper, with only the rule 1–5 fields
+    overridden, so it holds before and after WP-A.
+- **UI seams:**
+  - `HubLeagueUi.liveHeadline`: its default is the old receive-time rule, moved verbatim; `SportsViewModel.buildPanel`
+    calls it.
+  - `ChlHubUi.liveEnabled`: a read-through with a test-only override. `ChlHubUiSwitchTest` covers it and scans
+    `src/main` for writes.
+- **Strings:** the four of §15.7.
+- **Tests added:**
+  - `ChlHubContractsTest`: the CHL cadence including the break and the cap; `nextAt` / `isStale` / `staleAt` with
+    `sinceStartMs`; the NHL and NFL unaffected by the cap; the `inPlay` default; the live fakes.
+  - `ChlHubUiSwitchTest`: the live switch.
+
+### 15.9 Work packages (disjoint files)
+
+**WP-A, core + data (Opus).**
+
+Files (exclusive):
+- `core/src/main/kotlin/app/thebox/core/sports/hub/ChlDetailMapper.kt`
+- `core/src/test/kotlin/app/thebox/core/sports/hub/ChlDetailMapperTest.kt`
+- `data/src/main/kotlin/app/thebox/data/sports/ChlDetailSource.kt`
+- `data/src/main/kotlin/app/thebox/data/sports/GameDetailRepositoryImpl.kt`
+- `data/src/test/kotlin/app/thebox/data/sports/ChlDetailSourceTest.kt`
+- `data/src/test/kotlin/app/thebox/data/sports/GameDetailRepositoryChlTest.kt`
+- `data/src/test/kotlin/app/thebox/data/sports/ChlHubEndToEndTest.kt`
+- `tools/fakepanel/sports_chl.py`
+- `tools/fakepanel/test_sports_chl.py`
+
+Tests owed:
+- **Mapper:**
+  - the three live captures equal `ChlHubFixtures.live*` / `box…` exactly, detail and box;
+  - the finals and the pre-game summary map as before;
+  - a synthetic live body with `shootout "1"`: no SO column, null scores;
+  - status 3 with `started "1"`: LIVE;
+  - a status-4 body keeps the feed's `game_winning`, with `inPlay` false.
+- **Source:**
+  - a LIVE, INTERMISSION or FINAL hint makes one `gamesummary` GET and answers `box` Ok;
+  - a live-hinted read that returns status 4 gives a FINAL detail with a box;
+  - POSTPONED makes no request;
+  - the error mapping is the final's, and no URL or key appears in the logs.
+- **Repository** (virtual clock):
+  - switch off: BoardOnly, and 0 requests live (today's test kept);
+  - switch on: the first read on show, then every 60 s; every 120 s in a break; a read at once when play resumes;
+    pre-game → live within 15 s;
+  - a stuck game (start + 4 h): 5 min reads, repeated Box score opens make no extra request, and no permanent stale
+    note;
+  - the live box is answered from the slot with no request while no read is due;
+  - a live (`inPlay`) slot never answers FINAL;
+  - a live read in flight when the board turns FINAL: at most one extra read, and the box comes from the final parse;
+  - while failing, the live box answers from the slot; without a slot, Failed;
+  - the gate closed, or `show(null)`: 0 requests;
+  - back-off, and 429 `Retry-After`;
+  - a cached pre-game detail is never published as the live one.
+- **End-to-end:** the three live bodies over MockWebServer → `DetailState.Ready` and `boxScore` equal to the fixtures.
+- **Fake panel:** §15.10.
+
+**WP-B, ui (Sonnet under spec; Opus review).**
+
+Files (exclusive):
+- `ui/src/main/kotlin/app/thebox/ui/sports/ChlHubUi.kt`
+- `ui/src/main/kotlin/app/thebox/ui/sports/GoalsSheet.kt`
+- `ui/src/main/kotlin/app/thebox/ui/sports/BoxScoreSheet.kt`
+- `ui/src/main/kotlin/app/thebox/ui/sports/SportsViewModel.kt`
+- `ui/src/main/kotlin/app/thebox/ui/sports/SportsScreen.kt`
+- `ui/src/test/resources/golden/sports-hashes.txt`
+- `ui/src/test/kotlin/app/thebox/ui/sports/HubLeagueUiChlTest.kt`
+- `ui/src/test/kotlin/app/thebox/ui/sports/ChlSheetsTest.kt`
+- `ui/src/test/kotlin/app/thebox/ui/sports/HubPanelFitTest.kt`
+- `ui/src/test/kotlin/app/thebox/ui/sports/SportsViewModelHubTest.kt`
+
+Tests owed (all on the `ChlHubFixtures.live*` fakes, with `ChlHubUi.liveEnabled = true` set in the test):
+- **Panel:**
+  - rows, summary and media for 29246, 29248 and 29241;
+  - a QMJHL live game with Hits, and a WHL live detail without FO, whose row is omitted;
+  - the loading, failed-with-nothing-cached, failed-with-cache and shootout cases;
+  - the latest-goal line fits one line at Default and Largest, and is spoken as the full sentence.
+- **Headline (R3), both ways:**
+  - detail 1–3 vs board 1–2 → 1–3;
+  - detail 1–2 vs board 1–3 → 1–3;
+  - equal totals → the board's pair;
+  - a null detail pair → the board's;
+  - the NHL and NFL unchanged.
+- **Slots:**
+  - the live set Follow · Channels · Goals, with Goals enabled at 0 goals and Retry in slot 1 on a retryable failure;
+  - a re-freeze on pre-game → live and on live → final with focus in the panel;
+  - the final slots unchanged.
+- **Goals sheet:**
+  - goal rows without a game-winning tag;
+  - "No goals yet" + the Box score row;
+  - the Box score row opens the Box score sheet, and Back from it closes to the panel.
+- **A final detail on a live board:** the final rows and stars, and the Goals sheet with the GWG tag.
+- **Box score:**
+  - live, T = the sum of the periods (29248: 1 and 2, while the board says 1–3);
+  - an `inPlay = false` box keeps the board's total;
+  - the goalie lines, and the note while stale;
+  - focus and tab kept across an update that adds a goalie line.
+- **View model** (`FakeGameDetailRepository`):
+  - an open live Box score re-asks `boxScore` once per new Ready and replaces the box;
+  - a failed re-ask keeps the old box;
+  - leaving the screen, or tuning from the panel, goes `onLeft` → `show(null)` → no further detail call.
+- **Switch off:** today's CHL live panel; every existing CHL, NHL and NFL hash is equal.
+- **New goldens:** `chl-hub-live-ohl` (29248), `chl-hub-live-nogoals-ohl` (29246), `chl-hub-int-ohl` (29241),
+  `chl-hub-live-qmjhl-largest`, `chl-hub-live-failed`, `chl-goals-live-ohl` (29248), `chl-goals-live-none-ohl` (29246),
+  `chl-box-live-ohl` (29248).
+
+**`ChlHubRealMapperTest`** (N6): WP-B adds no live cases to it, because it runs the real mapper that WP-A changes.
+- At integration, after WP-A merges, the lead adds them: the three captures through the real mapper into the panel, the
+  Goals sheet and the Box score, at Default and Largest.
+- WP-B's tests depend on the fakes only. These hold the same values, and `ChlHubContractsTest` pins the fakes to the
+  captures.
+
+### 15.10 Fake panel (`tools/fakepanel/sports_chl.py`, WP-A)
+
+- `gamesummary_body` already follows a game's segment state. For a game at status 2 it must also:
+  - send `goals: null` while no goal has been scored;
+  - list `periods`, `goalsByPeriod` and `shotsByPeriod` only up to the current period, with shots and faceoff attempts
+    growing with the elapsed time;
+  - set `meta.period`, `meta.game_clock` ("00:MM:SS"; "00:00:00" in a break) and `meta.started`;
+  - send `penalties` from the segment, and `mvps: [null,null,null]`;
+  - send lineup goalies whose `seconds`, `shots_against` and `saves` grow;
+  - set the provisional `game_winning "1"` on the goal that currently decides the lead, as 29248 does;
+  - send a `totalShotsOn` that differs from `totalShots`.
+- **Template:** the live fixtures give the shape (keys and JSON types).
+- **Switches:** `chl_live=bad_body | refused | fail_once | stuck` (`stuck`: status 2 for ever, start 5 h ago), and
+  `chl_live_shootout`.
+- **`test_sports_chl.py`:**
+  - the live body's keys and types against the three live fixtures;
+  - `goals` null at 0–0;
+  - the GWG provisional while live, and exactly one at the final;
+  - every switch;
+  - no key in any response.
+
+### 15.11 Emulator checklist (lead; fake panel, targeted states only)
+
+1. **The featured fake game in play:**
+   - TEAM STATS with SOG · Power play · Faceoff % · PIM; "Periods · 1st 0–0";
+   - Goals enabled: the sheet shows "No goals yet" and "Box score so far";
+   - the fake panel log shows one `gamesummary` a minute.
+2. **After the "pp goal" segment:**
+   - the Latest goal line on one line;
+   - Goals (1) opens the sheet with no "Game-winning goal" tag;
+   - the headline never goes back.
+3. **Box score so far:**
+   - it opens with the line score so far (T = the sum) and the goalie lines;
+   - left open, it updates after the next read with focus kept, and the log shows no extra request;
+   - Back returns to the panel.
+4. **The "break" segment:** one read per 120 s; when play resumes, a read at the next board poll.
+5. **Close the hub; tune a channel from the panel; background the app:** no `gamesummary` in the log.
+6. **Switches:**
+   - `chl_live=refused`: the limited text, no Retry;
+   - `fail_once`: Retry, then the rows;
+   - `stuck`: one read per 5 min.
+7. **The "final so" segment:**
+   - the final screen within about 45 s;
+   - the Box score after the final is the final's: the final shots, and T = the board's score.
+8. **Largest text:** the QMJHL live panel and the live Box score sheet fit.
+
+### 15.12 Open questions (not settled by the fixtures)
+
+| # | Question | Default until answered |
+|---|---|---|
+| O1 | The live body's size on the wire. Does `max-age=60` hold for live bodies (it was measured on finals only), and can a read return a body up to 60 s old? | ≤ 6 KB gzip; the cadence is ours, and R3 makes an old body harmless to the headline |
+| O2 | Are QMJHL `totalHits`, WHL `totalShots` and faceoffs filled live? | R7: absent → omitted; the lead captures one live body of each before the flip |
+| O3 | A shootout in progress: `meta.shootout`, `shootoutDetail`, `totalGoals` | the §15.6 defensive rules |
+| O4 | An empty net: how the lineup goalies read during a pull | no element depends on it |
+| O5 | The break's clock form at the next period's start, and `pending_final` | the board decides; the mapper matches the board's S12 rule |
+| O6 | A game suspended or postponed mid-game: its status, and what the board does | the 4 h cap, then 5 min |
+| O7 | Does the feed's provisional `game_winning` ever stay wrong at the final? | the final keeps the feed's flag (v0.1.24); live ignores it |
+| O8 | Goalies in net | **closed (R5):** out |
+| O9 | Box score while live | **closed (R1):** offered from the Goals sheet |
+| O10 | A live power-play marker | **closed (R5):** out |

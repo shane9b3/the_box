@@ -27,18 +27,30 @@ class ChlHubUiSwitchTest {
         assertEquals(if (SportsConstants.CHL_HUB_ENABLED) HubSource.HOCKEYTECH else HubSource.NONE, ChlHubUi.source)
     }
 
+    /** (CHL live commit 0, §15) The live switch reads `CHL_HUB_LIVE_ENABLED` the same way. */
+    @Test fun theLiveSwitchReadsTheBuildConstantAndATestOverrideClears() {
+        assertEquals(SportsConstants.CHL_HUB_LIVE_ENABLED, ChlHubUi.liveEnabled)
+        ChlHubUi.liveEnabled = !SportsConstants.CHL_HUB_LIVE_ENABLED
+        try {
+            assertEquals(!SportsConstants.CHL_HUB_LIVE_ENABLED, ChlHubUi.liveEnabled)
+        } finally {
+            ChlHubUi.liveEnabled = SportsConstants.CHL_HUB_LIVE_ENABLED
+        }
+        assertEquals(SportsConstants.CHL_HUB_LIVE_ENABLED, ChlHubUi.liveEnabled)
+    }
+
     @Test fun noProductionSourceWritesTheSwitch() {
         // The unit tests run in the module directory (`ui/`); the app module is its sibling.
         val roots = listOf(File("src/main"), File("../app/src/main"), File("../data/src/main"))
         assertTrue("the :ui sources are found from ${File(".").absolutePath}", roots[0].isDirectory)
-        val external = Regex("""ChlHubUi\s*\.\s*enabled\s*=(?!=)""")
-        val inside = Regex("""\b(testOverride|enabled)\s*=(?!=)""")
+        val external = Regex("""ChlHubUi\s*\.\s*(enabled|liveEnabled)\s*=(?!=)""")
+        val inside = Regex("""\b(testOverride|enabled|liveOverride|liveEnabled)\s*=(?!=)""")
         val offenders = roots.filter { it.isDirectory }.flatMap { root ->
             root.walkTopDown().filter { it.isFile && it.extension == "kt" }.flatMap { f ->
                 val own = f.name == "ChlHubUi.kt"
                 f.readLines().withIndex().filter { (_, line) ->
                     // ChlHubUi itself may assign the override only in the test-only setter.
-                    if (own) inside.containsMatchIn(line) && !line.trim().startsWith("testOverride = value")
+                    if (own) inside.containsMatchIn(line) && !line.trim().startsWith("testOverride = value") && !line.trim().startsWith("liveOverride = value")
                     else external.containsMatchIn(line)
                 }.map { "${f.path}:${it.index + 1}" }
             }

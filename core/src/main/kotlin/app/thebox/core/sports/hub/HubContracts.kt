@@ -36,7 +36,11 @@ data class GameDetail(
     val fetchedPhase: GamePhase,
     /** Server `Date` of the newest answer used (right-rail or landing); the panel's score source rule, §4.3. */
     val serverDateMs: Long?,
-    /** Landing scores, for the newest-wins rule. */
+    /**
+     * Landing scores, for the newest-wins rule. (CHL live §15.2, R3) A CHL body in play fills them from `totalGoals` (no
+     * shootout); the panel's live headline then takes the pair with the greater total goals, the board's on a tie
+     * (`HubLeagueUi.liveHeadline`). Null for a CHL pre-game or final body.
+     */
     val awayScore: Int?,
     val homeScore: Int?,
     val venue: String?,
@@ -318,6 +322,13 @@ data class BoxScore(
     val home: TeamBox,
     val periods: List<PeriodScore> = emptyList(),
     val periodShots: List<PeriodScore> = emptyList(),
+    /**
+     * (CHL live §15.3, R2) Parsed from a body of a game still in play or in a break (`fetchedPhase` not FINAL): [periods] /
+     * [periodShots] hold the periods played so far only, and the line score's T column is their sum, never the board's
+     * score. A box with this set never answers a `boxScore` request once the game is FINAL (the repository waits for the
+     * final parse). False (the NHL, the NFL, every final) = today's box.
+     */
+    val inPlay: Boolean = false,
 )
 
 /** [tables] (NFL hub §3.5): the NFL's Passing, Rushing and Receiving tables; the NHL keeps [skaters] / [goalies]. */
@@ -373,7 +384,8 @@ sealed interface DetailState {
     data class Failed(val id: GameId, val kind: FailKind) : DetailState
     /**
      * The panel uses the board's `BoardExtras` only: every league without a detail source, and (CHL hub §0 D5) a CHL game
-     * whose effective phase is LIVE, INTERMISSION or POSTPONED (no detail request), or any CHL game while
+     * whose effective phase is POSTPONED (no detail request), or LIVE / INTERMISSION while
+     * `SportsConstants.CHL_HUB_LIVE_ENABLED` is false (CHL live §15), or any CHL game while
      * `SportsConstants.CHL_HUB_ENABLED` is false.
      */
     data class BoardOnly(val id: GameId) : DetailState
@@ -387,6 +399,13 @@ interface GameDetailRepository {
     /** True while a clip plays. */
     fun pause(paused: Boolean)
     fun retry()
+    /**
+     * The shown game's box score. (CHL live §15.4, R2) For a CHL game in play or in a break: the box of the newest
+     * `gamesummary` parse, answered from memory with **no request** while no read is due (`DetailPollPolicy.nextAt` after
+     * now, the R4 cap included); otherwise it joins the read in flight or the one it forces. A box parsed in play
+     * ([BoxScore.inPlay]) never answers once the effective phase is FINAL. Refused without a request before the game and
+     * when postponed. The view model re-asks this on each new `DetailState.Ready` while a CHL Box score sheet is open.
+     */
     suspend fun boxScore(id: GameId): Fetch<BoxScore>
     fun trim()
 }

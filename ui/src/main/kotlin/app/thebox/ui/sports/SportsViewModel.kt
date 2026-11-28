@@ -1058,11 +1058,11 @@ class SportsViewModel internal constructor(
         var away = g.away.score
         var home = g.home.score
         val ready = ds as? DetailState.Ready
-        // (NFL hub §2.1, arch m7) The NFL detail carries no score: its headline is always the board's.
-        if (d != null && ready != null && ui.detailCarriesScore && (g.phase == GamePhase.LIVE || g.phase == GamePhase.INTERMISSION) && d.awayScore != null && d.homeScore != null &&
-            ready.fetchedAtMono > card.anchorMono
-        ) {
-            away = d.awayScore; home = d.homeScore
+        // (NFL hub §2.1, arch m7) The NFL detail carries no score: its headline is always the board's. (CHL live commit 0,
+        // §15 R3) The rule itself is the league's `liveHeadline` (the NHL's default is the rule this line always had).
+        if (d != null && ready != null && (g.phase == GamePhase.LIVE || g.phase == GamePhase.INTERMISSION)) {
+            val (a, h) = ui.liveHeadline(away, home, d.awayScore, d.homeScore, ready.fetchedAtMono > card.anchorMono)
+            away = a; home = h
         }
         val match = matches.value[g.id.id] ?: MatchState.Idle
         val infos = clipInfos.value

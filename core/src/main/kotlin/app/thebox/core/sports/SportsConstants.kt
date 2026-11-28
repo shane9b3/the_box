@@ -988,8 +988,24 @@ object SportsConstants {
      * `:ui` (`ChlHubUi.enabled`) both read this one constant, so the data and the panel cannot disagree.
      */
     const val CHL_HUB_ENABLED = true
-    /** The later live step (§7): a live CHL game reads `gamesummary`. False in this milestone (live stays board rows). */
+    /**
+     * (CHL live screen, docs/design/m6-chl-hub.md §15) The live step's build-time kill switch: true = a CHL game in play or
+     * in a break reads `gamesummary` (`DetailCadence.CHL`) and the panel shows the live rows, summary and the Goals sheet
+     * with its Box score row. False = today's board-only live panel and no live detail request. Live commit 0 keeps it
+     * false; the integration of WP-A and WP-B sets it true once the WHL and QMJHL live captures exist (§15 R7). `:data`
+     * (`GameDetailRepositoryImpl`) and `:ui` (`ChlHubUi.liveEnabled`) both read this one constant.
+     */
     const val CHL_HUB_LIVE_ENABLED = false
+    /** (CHL live §15.4) A CHL game in play: the `gamesummary` re-read interval (our cadence; no `max-age` is assumed live). */
+    const val HUB_CHL_LIVE_MS = 60_000L
+    /** (CHL live §15.4) A CHL game in an intermission (the board's phase): the re-read interval. */
+    const val HUB_CHL_BREAK_MS = 120_000L
+    /**
+     * (CHL live §15.4, R4) A CHL game still in play this long after its scheduled start is treated as stuck or suspended:
+     * `DetailPollPolicy.intervalMs` gives at least `HUB_DETAIL_IDLE_MS` for it, so the poll, the box-score freshness and the
+     * staleness note all agree.
+     */
+    const val HUB_CHL_LIVE_MAX_MS = 14_400_000L
     /** CHL final: re-read every `HUB_DETAIL_IDLE_MS` while the three stars are missing, for this long after the end. */
     const val HUB_CHL_STARS_WAIT_MS = 3_600_000L
     /** The mapped league-table ranks of a (league, season) are re-read when older than this (§4.1). */

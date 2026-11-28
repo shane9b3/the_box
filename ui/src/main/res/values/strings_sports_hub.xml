@@ -687,4 +687,14 @@
     <string name="sports_hub_summary_winning_goal_assisted">%1$s from %2$s, %3$s</string>
     <!-- Unassisted, or when the assists do not fit: %1$s scorer and goal number, %2$s when. -->
     <string name="sports_hub_summary_winning_goal_solo">%1$s, %2$s</string>
+    <!-- (CHL live screen, docs/design/m6-chl-hub.md §15; live commit 0, used by WP-B once CHL_HUB_LIVE_ENABLED is on.) -->
+    <!-- The live summary's one-line latest goal when the full sentence does not fit: the label, " · ", then
+         sports_hub_summary_winning_goal_assisted / _solo ("Latest · Hayes (12) from Fitzgerald and Daley Jr, 1st 16:05"). -->
+    <string name="sports_hub_summary_latest_goal_short">Latest</string>
+    <!-- The live Goals sheet's line when no goal has been scored yet; %1$s = "OHL", "WHL" or "QMJHL". -->
+    <string name="sports_hub_goals_none_live_chl">No goals yet. Goals show here as the %1$s posts them.</string>
+    <!-- The live Goals sheet's last row: opens the Box score sheet (Back returns to the panel). -->
+    <string name="sports_hub_row_box_score_live">Box score so far</string>
+    <!-- The live summary's first line during a shootout (one line at every text size). -->
+    <string name="sports_hub_shootout_live">Shootout in progress.</string>
 </resources>

@@ -50,6 +50,20 @@ internal object ChlHubUi : HubLeagueUi {
     /** A screen test's switch position (null = the build's). Never written by production code. */
     @Volatile private var testOverride: Boolean? = null
 
+    /**
+     * (CHL live commit 0, docs/design/m6-chl-hub.md §15) `SportsConstants.CHL_HUB_LIVE_ENABLED`, read through as [enabled]
+     * is: false = today's board-only live panel. Commit 0 only declares it; WP-B makes the live rows, summary, slots and
+     * Goals sheet depend on it (with [enabled] also on). Only test sources write the override.
+     */
+    internal var liveEnabled: Boolean
+        get() = liveOverride ?: SportsConstants.CHL_HUB_LIVE_ENABLED
+        @androidx.annotation.VisibleForTesting set(value) {
+            liveOverride = value.takeIf { it != SportsConstants.CHL_HUB_LIVE_ENABLED }
+        }
+
+    /** A screen test's live switch position (null = the build's). Never written by production code. */
+    @Volatile private var liveOverride: Boolean? = null
+
     override val detailed: Boolean get() = enabled
     override val source: HubSource get() = if (enabled) HubSource.HOCKEYTECH else HubSource.NONE
     /** (§4.3) The detail carries no score: the board gives the headline. */

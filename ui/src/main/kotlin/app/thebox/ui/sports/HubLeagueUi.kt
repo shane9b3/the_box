@@ -96,6 +96,16 @@ internal interface HubLeagueUi {
     val detailCarriesScore: Boolean get() = true
 
     /**
+     * (CHL live commit 0, docs/design/m6-chl-hub.md §15 R3) The headline score of a game in play or in a break, from the
+     * board's pair and the detail's pair ([detailAway] / [detailHome] null when the detail carries none). [detailNewer]:
+     * the detail was received after the board's answer. The default is the NHL rule (m6-sports-hub §4.3): the detail's pair
+     * when [detailCarriesScore] and it is newer, else the board's. The CHL (WP-B) overrides it: the pair with the greater
+     * total goals, the board's on a tie, whatever the receive times (a cached body must never move the score backwards).
+     */
+    fun liveHeadline(boardAway: Int?, boardHome: Int?, detailAway: Int?, detailHome: Int?, detailNewer: Boolean): Pair<Int?, Int?> =
+        if (detailCarriesScore && detailAway != null && detailHome != null && detailNewer) detailAway to detailHome else boardAway to boardHome
+
+    /**
      * (UI M1) While focus is in the panel the slot set is frozen (§2.3). True: a phase change (pre-game → live → final)
      * re-freezes it to the new phase's slots. The NHL and the CHL keep the set for the whole visit, as before.
      */

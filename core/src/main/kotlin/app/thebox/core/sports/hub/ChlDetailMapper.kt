@@ -139,6 +139,17 @@ object ChlDetailMapper {
      *   `"4"`… → the [GoalItem.period] label rule, in key order, a period kept only when both sides have it.
      *
      * Null when the body has no `GC.Gamesummary` object or no visitor / home.
+     *
+     * (CHL live §15.4, frozen in live commit 0; implemented by WP-A) The same parse serves a body in play or in a break:
+     * 1. the phase is `classify` with `feedPeriod = meta.period`, `remainingS` = `meta.game_clock` parsed,
+     *    `started = meta.started`, `running = false`, `away`/`home` = `totalGoals` (29241 at 0:00 of the 1st →
+     *    INTERMISSION; status 4/5 or `meta.final` → FINAL as before);
+     * 2. [GoalItem.gameWinning] only in a FINAL body (the feed flags a provisional winner live: 29248's Hayes);
+     * 3. the added shootout column (`withShootout`) only in a FINAL body;
+     * 4. [GameDetail.awayScore] / [GameDetail.homeScore] = `totalGoals` in a LIVE / INTERMISSION body without a shootout
+     *    flag, null otherwise;
+     * 5. [BoxScore.inPlay] = the phase is not FINAL; the box's periods are those the body lists (played so far).
+     * `ChlHubFixtures.live*` hold the expected results for the three live captures.
      */
     fun summary(id: GameId, gs: JsonObject, headshot: (playerId: String) -> String?): Pair<GameDetail, BoxScore>? =
         guard { ChlSummaryMapping.map(id, gs, headshot) }
