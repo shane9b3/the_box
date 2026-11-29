@@ -50,7 +50,7 @@ class PhoneEditorChipTest {
         flow.value = null
         rule.waitForIdle()
         rule.onNodeWithTag(PHONE_EDITOR_CHIP_TAG).assertDoesNotExist()
-        flow.value = EditorChip(live = true, lastPhoneWriteAtMs = 5L)
+        flow.value = EditorChip(live = true)
         rule.waitForIdle()
         rule.onNodeWithTag(PHONE_EDITOR_CHIP_TAG).assertIsDisplayed()
     }

@@ -25,7 +25,7 @@ data class GroupAdminEntry(
  */
 @Dao
 interface GroupAdminDao {
-    @Query("SELECT * FROM channel_group WHERE playlist_id = :playlistId AND kind = :kind ORDER BY sort_index")
+    @Query("SELECT * FROM channel_group WHERE playlist_id = :playlistId AND kind = :kind ORDER BY sort_index, id")
     suspend fun groups(playlistId: Long, kind: Int): List<ChannelGroupEntity>
 
     @Query("SELECT COUNT(*) FROM channel_group WHERE playlist_id = :playlistId AND kind = :kind AND missing_since IS NULL")

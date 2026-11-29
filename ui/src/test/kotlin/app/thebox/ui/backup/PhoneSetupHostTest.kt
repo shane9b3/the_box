@@ -20,6 +20,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,9 +34,17 @@ import org.robolectric.annotation.Config
 class PhoneSetupHostTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-    private fun vm(phone: FakePhoneLink) = PhoneSetupViewModel(
+    /** (Code review 2026-11-29 K12, S15) Records the backup plumbing the view model attaches. */
+    private class RecordingBackupFlow : PhoneBackupFlow {
+        val attached = ArrayList<PhonePurpose>()
+        var detaches = 0
+        override fun attach(purpose: PhonePurpose) { attached += purpose }
+        override fun detach() { detaches++ }
+    }
+
+    private fun vm(phone: FakePhoneLink, backup: PhoneBackupFlow = RecordingBackupFlow()) = PhoneSetupViewModel(
         phone,
-        object : PhoneBackupFlow { override fun attach(purpose: PhonePurpose) = Unit; override fun detach() = Unit },
+        backup,
         object : LanAddressFinder { override fun find() = "192.168.1.20"; override fun vpnActive() = false },
     )
 
@@ -179,5 +189,93 @@ class PhoneSetupHostTest {
         phone.pair()
         vm.leaveScreen()
         assertEquals(1, phone.stops)
+    }
+
+    // ---- (Code review 2026-11-29) K11: MainActivity's key wiring; K12: S4 and S15 regressions
+
+    /** K11 (B1): the host's key path computes "paired" itself; BACK on a connected editor keeps the session. */
+    @Test
+    fun theHostKeyPathKeepsAPairedEditorOnBack() {
+        val phone = FakePhoneLink()
+        val vm = vm(phone)
+        showEditor(vm) { true }
+        rule.waitForIdle()
+        phone.pair()
+        rule.waitForIdle()
+        val effect = vm.key(BoxAction.BACK, false, PhonePurpose.CHANNEL_EDITOR)
+        assertEquals(PhoneScreenEffect.LEAVE_KEEP, effect)
+        assertFalse("the settings machine pops the page", PhoneSetupViewModel.handled(effect, BoxAction.BACK))
+        assertEquals("a paired editor stays up", 0, phone.stops)
+        assertEquals(ServerPhase.PAIRED, phone.state.value.phase)
+        assertTrue(vm.editorLive.value)
+    }
+
+    @Test
+    fun theHostKeyPathStopsAnUnpairedEditorOnBack() {
+        val phone = FakePhoneLink()
+        val vm = vm(phone)
+        showEditor(vm) { true }
+        rule.waitForIdle()
+        val effect = vm.key(BoxAction.BACK, false, PhonePurpose.CHANNEL_EDITOR)
+        assertEquals(PhoneScreenEffect.LEAVE, effect)
+        assertFalse(PhoneSetupViewModel.handled(effect, BoxAction.BACK))
+        assertEquals(1, phone.stops)
+    }
+
+    @Test
+    fun handledMapsEveryEffect() {
+        assertTrue(PhoneSetupViewModel.handled(PhoneScreenEffect.TYPE_ON_TV, BoxAction.SELECT))
+        assertTrue(PhoneSetupViewModel.handled(PhoneScreenEffect.KEEP_WATCHING, BoxAction.SELECT))
+        assertTrue(PhoneSetupViewModel.handled(PhoneScreenEffect.STOP_EDITOR, BoxAction.SELECT))
+        assertFalse(PhoneSetupViewModel.handled(PhoneScreenEffect.LEAVE, BoxAction.BACK))
+        assertFalse(PhoneSetupViewModel.handled(PhoneScreenEffect.LEAVE_KEEP, BoxAction.BACK))
+        assertFalse(PhoneSetupViewModel.handled(null, BoxAction.BACK))
+        assertTrue(PhoneSetupViewModel.handled(null, BoxAction.DOWN))
+    }
+
+    /** K12 / S4: ten polls (request clock, deadline) and a phone write emit nothing on the chip and live flows. */
+    @Test
+    fun theChipAndLiveFlowsEmitOnlyOnRealChanges() {
+        val phone = FakePhoneLink()
+        val vm = vm(phone)
+        val chips = ArrayList<app.thebox.ui.setup.EditorChip?>()
+        val lives = ArrayList<Boolean>()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        scope.launch { vm.editorChip.collect { chips += it } }
+        scope.launch { vm.editorLive.collect { lives += it } }
+        try {
+            vm.open(PhonePurpose.CHANNEL_EDITOR, 0L, playlistId = 7L)
+            phone.pair()
+            rule.waitForIdle()
+            repeat(10) { i ->
+                phone.state.value = phone.state.value.copy(lastRequestAtMs = 1_000L * (i + 1), expiresAtMs = 90_000L + i)
+                rule.waitForIdle()
+            }
+            phone.state.value = phone.state.value.copy(phoneWrites = 1, lastPhoneWriteAtMs = 12_345L)
+            rule.waitForIdle()
+            assertEquals(listOf(null, app.thebox.ui.setup.EditorChip(live = true)), chips)
+            assertEquals(listOf(false, true), lives)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** K12 / S15: an editor session attaches no backup plumbing (a backup purpose still does). */
+    @Test
+    fun anEditorSessionAttachesNoBackupPlumbing() {
+        val phone = FakePhoneLink()
+        val backup = RecordingBackupFlow()
+        val vm = vm(phone, backup)
+        vm.open(PhonePurpose.CHANNEL_EDITOR, 0L, playlistId = 7L)
+        phone.pair()
+        vm.leaveScreen()
+        vm.open(PhonePurpose.CHANNEL_EDITOR, 0L, playlistId = 7L)
+        assertEquals(emptyList<PhonePurpose>(), backup.attached)
+        vm.close()
+        vm.open(PhonePurpose.BACKUP_DOWNLOAD, 0L)
+        assertEquals("the recorder works", listOf(PhonePurpose.BACKUP_DOWNLOAD), backup.attached)
+        vm.close()
+        vm.open(PhonePurpose.CHANNEL_EDITOR, 0L, playlistId = 7L)
+        assertEquals("still nothing for the editor", listOf(PhonePurpose.BACKUP_DOWNLOAD), backup.attached)
     }
 }

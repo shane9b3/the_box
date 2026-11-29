@@ -18,9 +18,10 @@ import kotlinx.serialization.json.put
 /**
  * The phone editor's JSON (docs/design/m6-phone-editor.md §5.2). Row shapes:
  * - `G = {k, n, pn, cu, ad, ch, hch, h, rh, ren, ord}`: group key, shown name, provider name, custom, adult chip (only
- *   when no PIN is set), channels, hidden channels, hidden, rule-hidden, renamed, custom order.
+ *   when no PIN is set), channels, hidden channels, hidden (by the user or a rule), rule-hidden, renamed, custom order.
  * - `C = {k, n, pn, num, h, rh, rp?, ne, mv?, ren, g}`: **handle** (never the stable key), shown name, provider name,
- *   shown number (display only), hidden, rule-hidden, rule pattern, no-event, moved-from name, renamed, effective group.
+ *   shown number (display only), hidden (by the user or a rule), rule-hidden, rule pattern, no-event, moved-from name
+ *   ("" when that group is locked out for the phone, K2), renamed, effective group.
  *
  * Never on the wire: a stable key, a logo or stream URL, a row id, a lock flag. Optional fields are left out when null.
  */
@@ -34,7 +35,9 @@ object PhoneEditorJson {
         put("ad", !pinSet && r.adult)
         put("ch", r.channels)
         put("hch", r.hiddenChannels)
-        put("h", r.hidden)
+        // (Fix pass 2026-11-29, review "unverified suspicions" 1) `h` = hidden by the user or a rule, the meaning the
+        // lists' hidden filter and count use and the page expects (`rh` then disables the switch).
+        put("h", r.hidden || r.ruleHidden)
         put("rh", r.ruleHidden)
         put("ren", r.renamed)
         put("ord", r.customOrder)
@@ -46,7 +49,7 @@ object PhoneEditorJson {
         put("n", r.name)
         put("pn", r.providerName)
         put("num", r.number)
-        put("h", r.hidden)
+        put("h", r.hidden || r.ruleHidden) // as for groups: a rule-hidden channel is not "Shown"
         put("rh", r.ruleHidden)
         r.rulePattern?.let { put("rp", it) }
         put("ne", r.noEvent)

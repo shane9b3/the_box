@@ -217,3 +217,90 @@ test('formatters', () => {
   assert.equal(core.dupName([{ k: 'a', n: 'News' }, null], ' news ', 'b'), true);
   assert.equal(core.dupName([{ k: 'a', n: 'News' }], 'news', 'a'), false);
 });
+
+// ---- review K4: a rollback never restores rows into another list -------------------------------------------------
+
+/** A lane whose env names the open list by a stamp; [h.list] switches lists, [h.stale] counts reopen requests. */
+function listHarness(replies) {
+  const h = harness(replies);
+  h.list = 'g1|sA';
+  h.staleN = 0;
+  h.lane = core.createLane({
+    rid: () => 'rid' + String(h.sends.length + Math.random()).slice(0, 13).padEnd(13, '0'),
+    pl: () => 7,
+    snapshot: () => core.cloneView(h.view),
+    restore: (s) => { h.view = s; h.restored = (h.restored || 0) + 1; },
+    send: (body) => { h.sends.push(body); return Promise.resolve(h.replies.shift()); },
+    later: (fn, ms) => { h.timers.push({ fn, ms }); },
+    onEvent: (ev) => h.events.push(ev),
+    stamp: () => h.list,
+    stale: () => { h.staleN++; }
+  });
+  h.hide = (ks) => h.lane.submit({ op: 'hideChannels', fields: { keys: ks, hidden: true },
+    apply: () => core.applyHide(h.view, { keys: ks }, true, false) });
+  return h;
+}
+
+test('K4: a 409 for a write made in group Sports, answered after the user went back to Groups, reopens instead', async () => {
+  const h = listHarness([{ status: 409, body: { error: 'busy' } }]);
+  h.hide(['k1']);
+  const groupsView = core.newView(60);                  // the user taps ← Groups: another list, another stamp
+  h.view = groupsView;
+  h.list = 'g2|sG';
+  await h.tick(); await h.tick();
+  assert.equal(h.view, groupsView);                      // the Sports copy was not put into the Groups list
+  assert.equal(h.restored, undefined);
+  assert.equal(h.staleN, 1);
+  assert.equal(h.events.find((e) => e.type === 'rejected').code, 'busy');
+});
+
+test('K4: a soft reopen that answered in between (same generation, new snapshot) also reopens', async () => {
+  const h = listHarness([{ status: 429, body: { error: 'too_fast' } }]);
+  h.hide(['k1']);
+  h.list = 'g1|sB';
+  await h.tick(); await h.tick();
+  assert.equal(h.staleN, 1);
+  assert.equal(h.restored, undefined);
+});
+
+test('K4: on the same list the rollback still restores, and re-applies only later edits of that list', async () => {
+  const h = listHarness([{ status: 409, body: { error: 'gone' } }, { status: 200, body: { ok: true } }]);
+  h.hide(['k1']);
+  h.hide(['k2']);
+  await h.tick(); await h.tick(); await h.tick();
+  assert.equal(h.restored, 1);
+  assert.equal(h.staleN, 0);
+  assert.deepEqual(hiddenKeys(h), ['k2']);
+
+  const m = listHarness([{ status: 409, body: { error: 'gone' } }, { status: 200, body: { ok: true } }]);
+  m.hide(['k1']);
+  m.list = 'g2|sX';                                       // the user moved on; the next edit is on the new list
+  const applied = [];
+  m.lane.submit({ op: 'hideChannels', fields: { keys: ['k3'], hidden: true }, apply: () => applied.push('k3') });
+  await m.tick(); await m.tick(); await m.tick();
+  assert.equal(m.staleN, 1);
+  assert.deepEqual(applied, ['k3']);                      // applied once at submit, never re-run on a restored list
+});
+
+// ---- review K5: a write the TV never ran does not cost every later reopen three opens ------------------------------
+
+test('K5: a write lost to a ready-wait 503 and a dropped socket stops counting, so the next reopen is taken at once', async () => {
+  const h = harness([{ status: 503, body: { error: 'slow' } }, 'network']);
+  h.hide(['k1']);
+  await h.tick(); await h.tick();
+  assert.equal(h.lane.sent(), 1);                         // still resending: it may be running on the TV
+  h.timers[0].fn();
+  await h.tick(); await h.tick();
+  assert.equal(h.lane.sent(), 0);
+  assert.equal(h.lane.unsure(), 1);
+  // The TV's wd never moved (base 7): the reopen is not dropped at all.
+  assert.equal(core.staleOpen(7, 7, h.lane.sent(), 0), false);
+});
+
+test('K5: a given-up write that lands after all re-bases wd, so later guards stay exact', () => {
+  let base = 7;
+  base = core.openBase(8, base, 0, false);               // it landed: wd 8 with nothing counted
+  assert.equal(base, 8);
+  assert.equal(core.staleOpen(8, base, 1, 0), true);     // a new write of ours is still guarded
+  assert.equal(core.staleOpen(9, base, 1, 0), false);
+});

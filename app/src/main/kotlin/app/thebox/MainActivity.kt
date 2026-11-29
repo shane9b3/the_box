@@ -169,26 +169,23 @@ class MainActivity : ComponentActivity() {
             val now = System.currentTimeMillis()
             val hint = app.thebox.core.setup.lan.PhoneScreenModel.showIsolationHint(phone.server.value, phone.shownAtMs, now)
             val typeOnTv = app.thebox.core.setup.lan.PhoneScreenModel.showTypeOnTv(hint, phone.vpn, route.purpose)
-            // (Phone editor §8.2, B1) A connected editor screen has its own two buttons and keeps the session on BACK.
-            val editorPaired = route.purpose == app.thebox.core.settings.PhonePurpose.CHANNEL_EDITOR && phone.editorLive.value
-            when (phone.act(act.action, typeOnTv, editorPaired)) {
-                app.thebox.core.setup.lan.PhoneScreenEffect.TYPE_ON_TV -> {
+            // (Phone editor §8.2, B1; code review 2026-11-29 K11) A connected editor screen has its own two buttons and
+            // keeps the session on BACK; the view model decides "connected" from the route's purpose (tested there).
+            val effect = phone.key(act.action, typeOnTv, route.purpose)
+            when (effect) {
+                app.thebox.core.setup.lan.PhoneScreenEffect.TYPE_ON_TV ->
                     link.replace(app.thebox.core.settings.SettingsRoute.AddSource(kind = null, firstRun = route.firstRun))
-                    true
-                }
-                // BACK: the session stopped; the machine pops the page as usual.
-                app.thebox.core.setup.lan.PhoneScreenEffect.LEAVE -> false
-                // (Phone editor §8.2, B1) BACK on the connected screen: the session stays; the machine pops the page.
-                app.thebox.core.setup.lan.PhoneScreenEffect.LEAVE_KEEP -> false
-                app.thebox.core.setup.lan.PhoneScreenEffect.KEEP_WATCHING -> { link.leaveToGuide(); true }
+                // BACK: LEAVE stopped the session, LEAVE_KEEP (B1) kept it; either way the machine pops the page.
+                app.thebox.core.setup.lan.PhoneScreenEffect.LEAVE, app.thebox.core.setup.lan.PhoneScreenEffect.LEAVE_KEEP -> Unit
+                app.thebox.core.setup.lan.PhoneScreenEffect.KEEP_WATCHING -> link.leaveToGuide()
                 // The view model has already stopped the editor (the one graceful stop, B5).
                 app.thebox.core.setup.lan.PhoneScreenEffect.STOP_EDITOR -> {
                     link.pop()
                     android.widget.Toast.makeText(this, app.thebox.ui.R.string.phone_editor_stopped, android.widget.Toast.LENGTH_SHORT).show()
-                    true
                 }
-                null -> act.action != app.thebox.core.input.BoxAction.BACK
+                null -> Unit
             }
+            app.thebox.ui.backup.PhoneSetupViewModel.handled(effect, act.action)
         }
         lifecycleScope.launch {
             documentPicker.requests.collect { req ->

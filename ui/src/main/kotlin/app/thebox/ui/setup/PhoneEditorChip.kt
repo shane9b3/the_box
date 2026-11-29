@@ -28,11 +28,11 @@ import kotlinx.coroutines.flow.StateFlow
 const val PHONE_EDITOR_CHIP_TAG = "phone_editor_chip"
 
 /**
- * (Phone editor §8.3, review S4) What the chip needs of a phone editing session: [live] (paired, CHANNEL_EDITOR) and when
- * the last phone write landed. The view model emits it through `distinctUntilChanged`, so the ticking request clock of
- * the server state never reaches the root.
+ * (Phone editor §8.3, review S4) What the chip needs of a phone editing session: [live] (paired, CHANNEL_EDITOR). The view
+ * model emits it through `distinctUntilChanged`, so neither the ticking request clock of the server state nor each phone
+ * write (code review 2026-11-29 nit: the chip shows no write time since the FULL-window cut) reaches the root.
  */
-data class EditorChip(val live: Boolean, val lastPhoneWriteAtMs: Long? = null)
+data class EditorChip(val live: Boolean)
 
 /**
  * The "Phone editing" chip (docs/design/m6-phone-editor.md §8.3), design px on the 1920 canvas: top 12, right 64, 36 high,

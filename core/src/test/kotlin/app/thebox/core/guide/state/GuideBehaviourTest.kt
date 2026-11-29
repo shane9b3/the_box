@@ -785,6 +785,28 @@ class GuideBehaviourTest {
             assertEquals(3, w.machine.frame.focus!!.row)
         }
 
+        /**
+         * (Code review 2026-11-29 K10) Sources emitted again before the All lineup lands (the phone's hide fires the
+         * lineup, sources and row-content flows) do not repeat the move: one All load, one persisted write, and the
+         * tuned row stays focused once it lands.
+         */
+        @Test fun aVanishedGroupMovesOnceWhileTheAllLineupIsInFlight() {
+            val w = GuideWorld(lastSourceHint = GuideSource.Group(1, "news"), tunedRow = 3)
+            val group = w.entries.first { it.section == SourceSection.GROUP }.source
+            assertEquals(group, w.calls.last("loadLineup")!!.args[0])
+            w.holdLineups = true
+            val without = w.entries.filter { it.source != group }
+            val loads = w.calls.calls.count { it.name == "loadLineup" }
+            w.send(GuideEvent.Sources(without))
+            w.send(GuideEvent.Sources(without.map { it.copy(count = it.count + 1) }))
+            w.send(GuideEvent.Sources(without))
+            assertEquals(listOf<Any?>(GuideSource.All(1)), w.calls.calls.filter { it.name == "loadLineup" }.drop(loads).map { it.args[0] })
+            assertEquals(1, w.calls.calls.count { it.name == "persistSource" && it.args[0] == GuideSource.All(1) })
+            w.holdLineups = false
+            w.answerLineups()
+            assertEquals(3, w.machine.frame.focus!!.row, "the tuned row, not wiped by a second move")
+        }
+
         /** A group that is still listed (or whose playlist has no All entry) does not move the guide. */
         @Test fun aListedGroupStays() {
             val w = GuideWorld(lastSourceHint = GuideSource.Group(1, "news"))

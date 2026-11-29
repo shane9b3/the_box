@@ -16,7 +16,8 @@
     tab: 'groups', groupKey: null, groupName: '', groupCustom: false, query: '', filter: 'all', showHidden: false,
     view: C.newView(PS), snap: null, gen: 0, opening: true, loading: {}, lockedOut: 0, listLocked: false,
     sel: C.newSel(), drag: null, wdBase: null, drops: 0, dirty: false, changing: false,
-    lastReopenMs: 0, recent: [], lastScrollMs: 0, ended: false, netFails: 0, groupPushed: false, kind: 'groups'
+    lastReopenMs: 0, recent: [], lastScrollMs: 0, ended: false, netFails: 0, groupPushed: false, kind: 'groups',
+    placing: null   // a place waiting for its anchors' pages (review K1)
   };
   var byIndex = {};     // logical row index -> pooled node
   var free = [];        // pooled nodes not bound to a row
@@ -60,52 +61,66 @@
   function reduceMotion() { return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
 
   // ---- network: one request queue (review B2: poll + 2 reads + 1 write = 4 sockets) -------------------------------
+  /** Never rejects and never waits past timeoutMs (review K6): a failed body read is a network error, status 0. */
+  var fetchDeps = {
+    fetch: function (u, i) { return window.fetch(u, i); },
+    setTimeout: function (f, ms) { return window.setTimeout(f, ms); },
+    clearTimeout: function (t) { window.clearTimeout(t); },
+    AbortController: window.AbortController
+  };
   function fetchJson(url, init, timeoutMs) {
     init = init || {};
     init.credentials = 'same-origin';
     init.cache = 'no-store';
-    var ctl = window.AbortController ? new AbortController() : null;
-    if (ctl) init.signal = ctl.signal;
-    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, timeoutMs || 15000);
-    return fetch(url, init).then(function (r) {
-      return r.text().then(function (t) {
-        var b = {};
-        try { b = t ? JSON.parse(t) : {}; } catch (e) { b = {}; }
-        clearTimeout(timer);
-        return { status: r.status, body: b || {} };
-      });
-    }, function () { clearTimeout(timer); return { status: 0, body: {} }; });
+    return C.fetchJsonWith(fetchDeps, url, init, timeoutMs);
   }
 
   var rq = { active: 0, queue: [] };
-  /** GET through the queue (max 2 at once). opts.gen: dropped unsent when the list generation moved on. */
+  /**
+   * GET through the queue (max 2 at once). opts.gen: dropped unsent when the list generation moved on. opts.page: a
+   * page load, dropped unsent when the visible range no longer needs it and prioritised when it is dequeued (K9).
+   */
   function get(url, opts) {
     opts = opts || {};
     return new Promise(function (resolve) {
-      rq.queue.push({ url: url, prio: opts.prio || 0, gen: opts.gen, resolve: resolve });
+      rq.queue.push({ url: url, prio: opts.prio || 0, gen: opts.gen, page: opts.page, resolve: resolve });
       pumpReads();
     });
   }
+  /** What the read queue keeps and prefers right now: the visible range's pages and the pinned ones. */
+  function readCtx() {
+    var ctx = { gen: S.gen, need: null, pinned: {}, center: 0 };
+    pinnedPages().forEach(function (p) { ctx.pinned[p] = true; });
+    if (S.opening || !S.snap) return ctx;
+    var r = visibleRange();
+    ctx.need = {};
+    if (r[1] >= r[0]) C.neededPages(S.view, r[0], r[1]).forEach(function (p) { ctx.need[p] = true; });
+    ctx.center = C.centerPage(S.view, Math.floor((list.scrollTop + list.clientHeight / 2) / ROW_H));
+    return ctx;
+  }
   function pumpReads() {
     while (rq.active < 2 && rq.queue.length) {
-      rq.queue.sort(function (a, b) { return a.prio - b.prio; });
-      var t = rq.queue.shift();
-      if (t.gen !== undefined && t.gen !== S.gen) { t.resolve({ status: -1, body: {} }); continue; }
+      var pick = C.nextRead(rq.queue, readCtx());
+      pick.dropped.forEach(function (t) { t.resolve({ status: -1, body: {} }); });
+      if (!pick.task) break;
       rq.active++;
-      run(t);
+      run(pick.task);
     }
   }
   function run(t) {
+    var released = false;
+    function release(res) {
+      if (released) return;
+      released = true;
+      rq.active--;
+      try { t.resolve(res); } finally { pumpReads(); }
+    }
     fetchJson(t.url, {}, 12000).then(function (res) {
       if (res.status !== 0) return res;
       return new Promise(function (r) { setTimeout(r, 300); }).then(function () {   // one retry on a network error
         return fetchJson(t.url, {}, 12000);
       });
-    }).then(function (res) {
-      rq.active--;
-      t.resolve(res);
-      pumpReads();
-    });
+    }).then(release, function () { release({ status: 0, body: {} }); });
   }
 
   function meta(body) {
@@ -140,6 +155,8 @@
     if (S.ended) return;
     S.ended = true;
     clearTimeout(timers.poll); clearTimeout(timers.reopen); clearTimeout(timers.retry);
+    endDrag(true);
+    dropPlacing();
     closeSheet();
     lane.reset();
     setDot('bad');
@@ -178,7 +195,13 @@
     } else {
       banner(C.errorText(b.error || 'bad_request', { pinSet: S.pinSet }));
     }
-    if (retry) { clearTimeout(timers.retry); timers.retry = setTimeout(retry, 3000); }
+    if (retry) retryLater(retry, 3000);
+  }
+
+  /** An automatic retry (an open's error retry, a stale-open reissue): never sooner than [ms], always within the open budget. */
+  function retryLater(fn, ms) {
+    clearTimeout(timers.retry);
+    timers.retry = setTimeout(fn, Math.max(ms, C.openBudgetWait(S.recent, Date.now())));
   }
 
   // ---- write lane (optimistic updates; outcomes per review B4) ----------------------------------------------------
@@ -197,7 +220,10 @@
       });
     },
     later: function (fn, ms) { setTimeout(fn, ms); },
-    onEvent: onLaneEvent
+    onEvent: onLaneEvent,
+    // K4: a rollback restores its copy only into the list it was taken from; any other list is reopened instead.
+    stamp: function () { return S.gen + '|' + S.snap; },
+    stale: function () { S.dirty = true; }
   });
 
   function onLaneEvent(ev) {
@@ -263,10 +289,15 @@
   /** Opens the current list. soft = a reopen after a version change or write: keeps the scroll position. */
   function openList(soft, keepKey, keepOffset) {
     if (S.ended || S.pl === null) return;
+    // A new list ends a drag and a waiting place: their indexes belong to the old list (K1, review nit). A soft
+    // reopen never starts during either (reopenGate), and if one answers anyway the captured snapshot no longer matches.
+    if (!soft && S.drag) { var dn = S.drag.name; endDrag(true); toast(C.text('place_moved', { name: dn }), 'err'); }
+    if (!soft && S.placing) abortPlace(S.placing, 'moved');
     var gen = ++S.gen;
     var kind = curKind();
     clearTimeout(timers.retry);
     S.loading = {};
+    noteOpen();
     if (!soft) {
       S.kind = kind;
       S.opening = true;
@@ -278,19 +309,30 @@
       scheduleRender();
     }
     var url = listUrl(kind, soft ? keepKey : null);
+    // A retry goes through the open budget; a soft one through the whole reopen gate (no drag, place or write
+    // under way, 2 s apart), so automatic opens stay far below the TV's 60 a minute (S5, K5).
+    function again() {
+      if (soft) { S.dirty = true; maybeReopen(); } else openList(false);
+    }
     get(url, { prio: 0, gen: gen }).then(function (res) {
       if (gen !== S.gen) return;
       var b = res.body || {};
       if (res.status !== 200) {
-        readError(res, function () { openList(soft, keepKey, keepOffset); });
+        if (C.openFailure(kind, res.status, b.error) === 'leave_group') {
+          // K7: the group was deleted, purged or newly locked out on the TV. Leave it once; never loop on it.
+          meta(b);
+          toast(C.errorText('group_gone'), 'err');
+          backToGroups();
+          return;
+        }
+        readError(res, function () { again(); });
         return;
       }
       meta(b);
       if (S.wdBase !== null && C.staleOpen(b.wd, S.wdBase, lane.sent(), S.drops)) {
         S.drops++;
         S.dirty = true;
-        clearTimeout(timers.retry);
-        timers.retry = setTimeout(function () { openList(soft, keepKey, keepOffset); }, 700);
+        if (soft) maybeReopen(); else retryLater(again, 700);
         return;
       }
       S.wdBase = C.openBase(b.wd, S.wdBase, lane.sent(), S.drops >= 2);
@@ -306,6 +348,7 @@
       S.view = v;
       S.kind = kind;
       S.snap = b.snap;
+      S.loading = {};          // page loads of the old snapshot are ignored when they answer
       S.opening = false;
       S.dirty = false;
       S.lockedOut = b.lockedOut || 0;
@@ -324,14 +367,18 @@
     });
   }
 
+  /** Every open sent counts against the page's open budget (S5, K5): reopens and retries wait for it. */
+  function noteOpen() {
+    var now = Date.now();
+    S.recent = S.recent.filter(function (t) { return now - t < 60000; });
+    S.recent.push(now);
+  }
+
   function reopen() {
     var i = Math.floor(list.scrollTop / ROW_H);
     var row = S.snap ? rowAt(i) : null;
     var keep = row && row.k && String(row.k).indexOf('tmp:') !== 0 ? row.k : null;
-    var now = Date.now();
-    S.lastReopenMs = now;
-    S.recent = S.recent.filter(function (t) { return now - t < 60000; });
-    S.recent.push(now);
+    S.lastReopenMs = Date.now();
     openList(true, keep, list.scrollTop - i * ROW_H);
   }
 
@@ -340,21 +387,24 @@
     if (!S.dirty && S.version === S.seenVersion) return;
     var g = C.reopenGate({
       now: Date.now(), lastReopenMs: S.lastReopenMs, recent: S.recent, writesPending: lane.pending(),
-      dragging: !!S.drag, lastScrollMs: S.lastScrollMs
+      dragging: !!S.drag, placing: !!S.placing, lastScrollMs: S.lastScrollMs
     });
     clearTimeout(timers.reopen);
     if (g.ok) reopen();
     else timers.reopen = setTimeout(maybeReopen, Math.max(100, g.wait));
   }
 
-  function loadPage(p, prio) {
+  function loadPage(p) {
     if (S.loading[p]) return;
-    S.loading[p] = true;
+    var loading = S.loading;
+    loading[p] = true;
     var gen = S.gen;
+    var snap = S.snap;
     var base = S.kind === 'groups' ? '/api/ed/groups/rows' : '/api/ed/channels/rows';
-    get(base + '?snap=' + enc(S.snap) + '&from=' + (p * PS) + '&n=' + PS, { prio: 1 + prio, gen: gen }).then(function (res) {
-      if (gen !== S.gen) return;
-      delete S.loading[p];
+    get(base + '?snap=' + enc(snap) + '&from=' + (p * PS) + '&n=' + PS, { gen: gen, page: p }).then(function (res) {
+      delete loading[p];
+      // Rows of another generation or snapshot never go into this view (a soft reopen answered in between).
+      if (gen !== S.gen || snap !== S.snap) return;
       var b = res.body || {};
       if (res.status === 200) {
         meta(b);
@@ -368,7 +418,8 @@
         S.dirty = true;
         maybeReopen();
       } else if (res.status !== -1) {
-        readError(res, function () { scheduleRender(); });
+        readError(res, null);
+        setTimeout(scheduleRender, 3000);   // its own timer: an open's pending retry (timers.retry) is never cancelled
       }
     });
   }
@@ -381,19 +432,30 @@
     if (S.opening || !S.snap) return;
     var r = visibleRange();
     if (r[1] < r[0]) return;
-    var center = Math.floor((list.scrollTop + list.clientHeight / 2) / ROW_H);
-    var need = C.neededPages(S.view, r[0], r[1]);
-    var cp = Math.floor(Math.max(0, C.physicalOf(S.view.ops, Math.min(center, S.view.count - 1)) || 0) / PS);
-    need.forEach(function (p) {
-      if (!C.pageLoaded(S.view, p)) loadPage(p, Math.abs(p - cp));
+    C.neededPages(S.view, r[0], r[1]).forEach(function (p) {
+      if (!C.pageLoaded(S.view, p)) loadPage(p);
     });
+  }
+
+  /** Pages that must stay loaded and keep their place in the read queue: the dragged row's, a waiting place's (K1). */
+  function pinnedPages() {
+    var out = [];
+    if (S.drag && S.drag.page >= 0) out.push(S.drag.page);
+    if (S.placing) {
+      var i = C.findKey(S.view, S.placing.key);
+      var own = i >= 0 ? C.physicalPage(S.view, i) : -1;
+      if (own >= 0) out.push(own);
+      (S.placing.pages || []).forEach(function (p) { out.push(p); });
+    }
+    return out;
   }
 
   function evict() {
     var r = visibleRange();
     var protect = r[1] >= r[0] ? C.neededPages(S.view, r[0], r[1]) : [];
-    Object.keys(S.loading).forEach(function (p) { protect.push(Number(p)); });
     var center = protect.length ? protect[Math.floor(protect.length / 2)] : 0;
+    Object.keys(S.loading).forEach(function (p) { protect.push(Number(p)); });
+    pinnedPages().forEach(function (p) { protect.push(p); });
     C.evictPages(C.loadedPages(S.view), protect, center, C.MAX_PAGES).forEach(function (p) { C.dropPage(S.view, p); });
   }
 
@@ -475,7 +537,7 @@
       p.rs.textContent = C.groupSub(row);
     } else {
       if (row.h) p.chips.appendChild(chip('Hidden'));
-      if (S.kind === 'group') p.rs.textContent = row.mv ? 'from ' + row.mv : (row.ren && row.pn ? 'Provider name: ' + row.pn : '');
+      if (S.kind === 'group') p.rs.textContent = row.mv ? 'from ' + row.mv : row.mv === '' ? 'Moved' : (row.ren && row.pn ? 'Provider name: ' + row.pn : '');
       else p.rs.textContent = (row.g || '') + (row.ren && row.pn ? ' · was ' + row.pn : '');
     }
     p.grip.setAttribute('aria-label', 'Move ' + row.n);
@@ -533,7 +595,7 @@
     list.classList.toggle('selmode', S.sel.on);
     list.classList.toggle('nogrip', !hasGrip());
     renderEmpty();
-    if (!d) ensurePages();
+    ensurePages();   // also while dragging: the dragged row's page is pinned, so loading cannot evict it
   }
 
   function renderEmpty() {
@@ -588,7 +650,10 @@
     $('s-all').hidden = S.kind !== 'group';
   }
 
-  list.addEventListener('scroll', function () { S.lastScrollMs = Date.now(); scheduleRender(); }, { passive: true });
+  list.addEventListener('scroll', function () {
+    S.lastScrollMs = Date.now();
+    if (S.drag) updateDrag(); else scheduleRender();   // a wheel or second finger scroll during a drag moves the slot
+  }, { passive: true });
   window.addEventListener('resize', scheduleRender);
 
   // ---- row events (delegated) -------------------------------------------------------------------------------------
@@ -670,10 +735,15 @@
     openList(false);
   }
 
-  window.addEventListener('popstate', function () { S.groupPushed = false; if (S.groupKey && !S.query) leaveGroup(); });
-  $('b-back').addEventListener('click', function () {
-    if (S.groupPushed) history.back(); else leaveGroup();
+  window.addEventListener('popstate', function () {
+    S.groupPushed = false;
+    if (S.groupKey && !S.query) { closeSheet(true); pendingOpener = null; leaveGroup(); }
   });
+  /** Back to the Groups list the way Android back does it (one history entry per opened group). */
+  function backToGroups() {
+    if (S.groupPushed) history.back(); else leaveGroup();
+  }
+  $('b-back').addEventListener('click', backToGroups);
 
   // ---- toolbar, tabs, search ----------------------------------------------------------------------------------------
   function exitSelect() { S.sel = C.newSel(); renderSelbar(); }
@@ -760,45 +830,70 @@
   }
 
   // ---- placing (drag and menu) -------------------------------------------------------------------------------------
-  function keyAtLogical(i) {
-    var r = rowAt(i);
-    return r === undefined ? undefined : (r === null ? null : r.k);
+  /**
+   * What a place is made on (review K1): the row's key and the list as the user saw it when the drag started or the
+   * menu opened. Nothing is ever sent by a remembered index.
+   */
+  function placeCap(row) {
+    return { key: row.k, name: row.n, gen: S.gen, snap: S.snap, count: S.view.count, kind: S.kind, g: S.groupKey, pages: [] };
   }
 
-  /** Moves the row at [from] to slot [to] (anchors need their pages first). announce = say where it went. */
-  function commitPlace(from, to, announce) {
-    var count = S.view.count;
-    var row = rowAt(from);
-    if (!row || from === to) { scheduleRender(); return; }
-    var a = C.anchors(keyAtLogical, from, to, count);
-    if (a.missing.length) {
-      var pages = a.missing.map(function (i) {
-        var ph = C.physicalOf(S.view.ops, i);
-        return typeof ph === 'number' ? Math.floor(ph / PS) : -1;
-      }).filter(function (p) { return p >= 0 && !C.pageLoaded(S.view, p); });
-      pages.forEach(function (p) { loadPage(p, -1); });
-      toast('Saving the new order…');
-      var tries = 0;
-      (function wait() {
-        var still = a.missing.some(function (i) { return rowAt(i) === undefined; });
-        if (!still) { commitPlace(from, to, announce); return; }
-        if (++tries > 40 || S.ended) { toast(C.errorText('network'), 'err'); return; }
-        setTimeout(wait, 150);
-      })();
+  var PLACE_WAIT_MS = 15000;
+
+  /** Moves the row [cap.key] to slot [to] once its anchors' pages are loaded. announce = say where it went. */
+  function commitPlace(cap, to, announce) {
+    if (S.placing) { toast(C.text('place_busy')); scheduleRender(); return; }
+    cap.to = to;
+    cap.announce = announce;
+    cap.deadline = Date.now() + PLACE_WAIT_MS;
+    stepPlace(cap);
+  }
+
+  function stepPlace(cap) {
+    cap.timer = 0;
+    var why = C.placeCheck(cap, { gen: S.gen, snap: S.snap, count: S.view.count, ended: S.ended });
+    if (why) { abortPlace(cap, why); return; }
+    var plan = C.placePlan(S.view, cap.key, cap.to);
+    if (plan.status === 'missing') {
+      if (Date.now() > cap.deadline) { abortPlace(cap, 'wait'); return; }
+      if (!S.placing) { S.placing = cap; toast('Saving the new order…'); }
+      cap.pages = plan.pages;
+      plan.pages.forEach(function (p) { loadPage(p); });
+      cap.timer = setTimeout(function () { stepPlace(cap); }, 150);
       return;
     }
-    var key = row.k;
-    if ([key, a.after, a.before].some(function (k) { return k && String(k).indexOf('tmp:') === 0; })) {
-      toast('The new group is still being saved. Try again in a moment.'); scheduleRender(); return;
+    S.placing = null;
+    if (plan.status === 'ok') {
+      var fields = plan.fields;
+      var op = 'placeChannels';
+      if (cap.kind === 'groups') op = 'placeGroups'; else fields.g = cap.g;
+      var from = plan.from;
+      var to = cap.to;
+      var key = cap.key;
+      var e = write({ op: op, fields: fields, apply: function () { C.applyPlace(S.view, key, from, to); } });
+      if (e && cap.announce) toast('Moved “' + cap.name + '” to position ' + (to + 1) + ' of ' + cap.count + '.');
+    } else if (plan.status === 'tmp') {
+      toast('The new group is still being saved. Try again in a moment.');
+    } else if (plan.status === 'gone') {
+      toast(C.errorText('gone'), 'err');
+      S.dirty = true;
     }
-    var fields = { keys: [key] };
-    if (a.after !== null) fields.after = a.after;
-    if (a.before !== null) fields.before = a.before;
-    var op = 'placeChannels';
-    if (isGroups()) op = 'placeGroups'; else fields.g = S.groupKey;
-    var e = write({ op: op, fields: fields, apply: function () { C.applyPlace(S.view, key, from, to); } });
-    if (e && announce) toast('Moved “' + row.n + '” to position ' + (to + 1) + ' of ' + count + '.');
+    scheduleRender();
+    maybeReopen();
   }
+
+  /** Ends a waiting place without sending it: the row stays (snaps back) where it was, with the reason. */
+  function abortPlace(cap, why) {
+    if (cap.timer) clearTimeout(cap.timer);
+    cap.timer = 0;
+    if (S.placing === cap) S.placing = null;
+    if (why === 'ended') return;
+    toast(C.text(why === 'wait' ? 'place_wait' : 'place_moved', { name: cap.name }), 'err');
+    scheduleRender();
+    if (why === 'wait') maybeReopen();
+  }
+
+  function dropPlacing() { if (S.placing) abortPlace(S.placing, 'ended'); }
 
   // ---- drag (grip only; pointer events) ---------------------------------------------------------------------------
   list.addEventListener('pointerdown', function (e) {
@@ -806,6 +901,7 @@
     if (!grip || S.drag || S.sel.on || !hasGrip()) return;
     if (e.button !== undefined && e.button > 0) return;
     if (e.isPrimary === false) return;
+    if (S.placing) { e.preventDefault(); toast(C.text('place_busy')); return; }
     var node = nodeOf(grip);
     var i = indexOfNode(node);
     var row = i >= 0 ? rowAt(i) : null;
@@ -815,16 +911,19 @@
     var contentY = e.clientY - lr.top + list.scrollTop;
     var d = {
       from: i, to: i, node: node, grip: grip, pid: e.pointerId, count: S.view.count,
-      grabOffset: contentY - i * ROW_H, y: i * ROW_H, clientY: e.clientY, raf: 0
+      grabOffset: contentY - i * ROW_H, y: i * ROW_H, clientY: e.clientY, raf: 0,
+      // K1: the key and the list it was lifted from; its page is pinned (never evicted, loaded first) until the drop.
+      cap: placeCap(row), name: row.n, page: C.physicalPage(S.view, i)
     };
     S.drag = d;
     delete byIndex[i];
     node.classList.add('lifted');
     list.classList.add('dragging');
     try { grip.setPointerCapture(e.pointerId); } catch (err) { /* the pointer is already gone */ }
-    grip.addEventListener('pointermove', onDragMove);
-    grip.addEventListener('pointerup', onDragUp);
-    grip.addEventListener('pointercancel', onDragCancel);
+    // On window, not the grip: captured events bubble there, and a drag whose capture failed still gets its up.
+    window.addEventListener('pointermove', onDragMove);
+    window.addEventListener('pointerup', onDragUp);
+    window.addEventListener('pointercancel', onDragCancel);
     grip.addEventListener('lostpointercapture', onDragCancel);
     if (navigator.vibrate) { try { navigator.vibrate(10); } catch (err) { /* not allowed */ } }
     d.raf = window.requestAnimationFrame(dragFrame);
@@ -844,6 +943,7 @@
   function dragFrame() {
     var d = S.drag;
     if (!d) return;
+    d.raf = 0;
     var lr = list.getBoundingClientRect();
     var v = C.autoScrollSpeed(d.clientY, lr.top, lr.bottom);
     if (v !== 0) {
@@ -861,25 +961,32 @@
     updateDrag();
   }
   function onDragUp(e) { var d = S.drag; if (d && e.pointerId === d.pid) endDrag(false); }
-  function onDragCancel() { if (S.drag) endDrag(true); }
+  function onDragCancel(e) { var d = S.drag; if (d && (!e || e.pointerId === undefined || e.pointerId === d.pid)) endDrag(true); }
 
+  /** Every exit of a drag comes here: up, cancel, lost capture, a list change, the page hidden, the session ended. */
   function endDrag(cancel) {
     var d = S.drag;
     if (!d) return;
     S.drag = null;
     window.cancelAnimationFrame(d.raf);
-    d.grip.removeEventListener('pointermove', onDragMove);
-    d.grip.removeEventListener('pointerup', onDragUp);
-    d.grip.removeEventListener('pointercancel', onDragCancel);
+    d.raf = 0;
+    window.removeEventListener('pointermove', onDragMove);
+    window.removeEventListener('pointerup', onDragUp);
+    window.removeEventListener('pointercancel', onDragCancel);
     d.grip.removeEventListener('lostpointercapture', onDragCancel);
     try { d.grip.releasePointerCapture(d.pid); } catch (err) { /* already released */ }
     d.node.classList.remove('lifted');
     list.classList.remove('dragging');
     d.node.style.display = 'none';
     free.push(d.node);
-    if (!cancel && d.to !== d.from) commitPlace(d.from, d.to, true);
+    if (!cancel && d.to !== d.from) commitPlace(d.cap, d.to, true);
     scheduleRender();
+    if (cancel) maybeReopen();   // a reopen held back by the drag may run now
   }
+
+  // A drag never outlives the page being shown: no pointerup may arrive once the phone locks or switches apps.
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') endDrag(true); });
+  window.addEventListener('pagehide', function () { endDrag(true); });
 
   // ---- sheets ------------------------------------------------------------------------------------------------------
   function focusables(root) {
@@ -999,6 +1106,7 @@
   function openRowMenu(i, row) {
     var count = S.view.count;
     var kind = S.kind;
+    var cap = placeCap(row);   // K1: the list as shown when the menu opened
     openSheet(row.n, function (body) {
       menuItem(body, 'Rename…', row.ren && row.pn ? 'Provider name: ' + row.pn : null, null, function () { promptRename(row); });
       if (kind !== 'groups') menuItem(body, 'Move to group…', null, null, function () {
@@ -1010,9 +1118,9 @@
         var opts = [['up', 'Move up'], ['down', 'Move down'], ['top', 'Move to top'], ['bottom', 'Move to bottom']];
         opts.forEach(function (o) {
           var to = C.menuTarget(o[0], i, count);
-          if (to !== null) menuItem(body, o[1], null, null, function () { commitPlace(i, to, true); });
+          if (to !== null) menuItem(body, o[1], null, null, function () { commitPlace(cap, to, true); });
         });
-        if (count > 1) menuItem(body, 'Move to position…', null, null, function () { promptPosition(i, row); });
+        if (count > 1) menuItem(body, 'Move to position…', null, null, function () { promptPosition(i, row, cap); });
       }
       if (kind === 'groups' && row.cu) menuItem(body, 'Delete group', null, 'danger', function () { confirmDelete(row); });
     }, [cancelAction()]);
@@ -1083,15 +1191,15 @@
     });
   }
 
-  function promptPosition(i, row) {
-    var count = S.view.count;
+  function promptPosition(i, row, cap) {
+    var count = cap.count;
     promptSheet({
       title: 'Move to position', label: 'Position (1 to ' + count + ')', value: String(i + 1), number: true, max: count,
       okLabel: 'Move',
       check: function (v) { var n = Math.round(Number(v)); return n >= 1 && n <= count ? null : 'Enter a position from 1 to ' + count + '.'; },
       onOk: function (v) {
         var to = C.menuTarget('position', i, count, Number(v));
-        if (to !== null) commitPlace(i, to, true);
+        if (to !== null) commitPlace(cap, to, true);
       }
     });
   }
@@ -1188,9 +1296,19 @@
     if (lane.pending() > 0) { toast('Wait for the TV to finish saving, then switch playlists.', 'err'); $('pl').value = String(S.pl); return; }
     S.changing = true;
     var rid = C.newRid(randomBytes);
-    fetchJson('/api/ed/playlist', {
-      method: 'POST', headers: { 'X-TheBox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, rid: rid })
-    }, 14000).then(function (res) {
+    var tries = 0;
+    function send() {
+      return fetchJson('/api/ed/playlist', {
+        method: 'POST', headers: { 'X-TheBox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, rid: rid })
+      }, 14000).then(function (res) {
+        // K8: the TV runs the switch as a read; a 429 there only means its 2 read slots were busy. Retry quietly.
+        if (res.status === 429 && ++tries < 4 && !S.ended) {
+          return new Promise(function (r) { setTimeout(r, 1000 * tries); }).then(send);
+        }
+        return res;
+      });
+    }
+    send().then(function (res) {
       S.changing = false;
       if (res.status === 200) {
         meta(res.body);
@@ -1231,7 +1349,7 @@
         S.netFails++;
         if (S.netFails >= 3) { banner(C.errorText('network')); setDot('warn'); }
       }
-    }).then(function () {
+    }).then(null, function () { /* K6: a throw above must not stop the poll */ }).then(function () {
       if (!S.ended && !timers.poll && document.visibilityState !== 'hidden') timers.poll = setTimeout(poll, 1000);
     });
   }

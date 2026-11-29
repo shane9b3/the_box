@@ -83,7 +83,10 @@ listed. Rename or hide the others on the TV." Creating or renaming to a name ano
 "A group named "News" already exists." (non-blocking; checked against the loaded names).
 
 Note rows (from `pinSet` in every answer, §5.2): `lockedOut > 0` with a PIN: "{n} locked channels are not shown on
-your phone. Change them on the TV after entering the PIN." (Without a PIN nothing is locked out, §3.6.) Rule-hidden
+your phone. Change them on the TV after entering the PIN." (Without a PIN nothing is locked out, §3.6.) Group views
+only (fix pass 2026-11-29, code review K3): `channels/open` answers `lockedOut: 0` for `find` (the count follows the
+query, so it would spell out a locked name one character at a time) and for `all` (it would size the locked-out groups
+the groups list leaves out without a word). Rule-hidden
 rows show the switch disabled; tapping says "Hidden by the hide rule "{pattern}". Change it on the TV: Settings ›
 Channels and groups › Hide rules."
 
@@ -337,7 +340,11 @@ code}` (+ `why` on 410). Writes carry `pl` (409 `playlist_changed` on mismatch) 
 
 **Handles (B3).** Each emitted channel row's `k` is `PhoneEditorWire.handle(sessionSecret, pid, stableKey)`
 (`sessionSecret` = 32 SecureRandom bytes per session). `PhoneEditorHandles` keeps `handle → stableKey`, filled **only**
-when a row is encoded (LRU, ≤ 60,000 entries); an unknown or evicted handle → `gone`. Every channel key a request
+when a row is encoded (LRU, ≤ 20,000 entries); an unknown or evicted handle → `gone`. Memory (fix pass 2026-11-29,
+correcting the design review's "60,000 ≈ 6 MB"): an entry is a 22-character handle, an `Entry`, a map node and a
+stable key of up to 120 characters, about 130–350 B on ART (strings are UTF-16 on API 25), so 60,000 entries could
+reach 15–20 MB on a Fire TV Stick. The cap is 20,000 (≈ 3–7 MB worst case): the phone addresses at most 12 pages × 60
+rows plus 500 selected keys at once, so that is still about 16× headroom. Every channel key a request
 carries (write keys, anchors, `except`, `keep`) is a handle. Group keys are sent as they are (they derive from names
 the phone sees); a locked-out group key behaves as absent (GONE).
 
@@ -355,7 +362,9 @@ the phone sees); a locked-out group key behaves as absent (GONE).
 `G = {k, n, pn, cu, ad, ch, hch, h, rh, ren, ord}` (group key, name, provider name, custom, adult-chip (no PIN only),
 channels, hidden channels, hidden, rule-hidden, renamed, custom order); locked-out groups are never emitted.
 `C = {k, n, pn, num, h, rh, rp?, ne, mv?, ren, g}` (handle, shown name, provider name, shown number (display only),
-hidden, rule hidden, rule pattern, no-event, moved-from name, renamed, effective group name). Never: stable key, logo
+hidden (by the user or a rule, as the lists' hidden filter counts it), rule hidden, rule pattern, no-event, moved-from
+name (`""` when that provider group is gone or locked out under the phone's access: still moved, never a locked
+group's name; fix pass 2026-11-29, K2), renamed, effective group name). Never: stable key, logo
 URL, stream URL, row id. `null` = left the library since the snapshot. `wd` = this session's processed-write count
 when the snapshot was built (§7.2).
 
@@ -480,7 +489,7 @@ no library side effects. Logs: method, path template (query excluded, `LanHttpSe
   14_400_000L`, `EDITOR_STOP_GRACE_MS = 2_000L`, `EDITOR_READ_TIMEOUT_MS = 8_000L`, `EDITOR_READS_MAX = 2`,
   `EDITOR_WRITE_WAIT_MS = 10_000L`, `EDITOR_BODY_MAX = 16_384`, `EDITOR_PAGE_MAX = 100`, `EDITOR_GROUP_PAGE_MAX = 60`,
   `EDITOR_NAMES_PAGE_MAX = 500`, `EDITOR_KEYS_MAX = 500`, `EDITOR_BLOCK_MAX = 100`, `EDITOR_DELETE_MAX = 50`,
-  `EDITOR_NAME_MAX = 80`, `EDITOR_QUERY_MAX = 100`, `EDITOR_SNAPSHOTS_MAX = 4`, `EDITOR_HANDLES_MAX = 60_000`,
+  `EDITOR_NAME_MAX = 80`, `EDITOR_QUERY_MAX = 100`, `EDITOR_SNAPSHOTS_MAX = 4`, `EDITOR_HANDLES_MAX = 20_000` (was 60,000; see §5.2 Handles),
   `EDITOR_RIDS_KEPT = 32`, `EDITOR_WRITE_QUEUE_MAX = 4`, `EDITOR_WRITE_BURST = 10`, `EDITOR_WRITE_REFILL_MS = 1_000L`,
   `EDITOR_OPENS_PER_MIN = 60`, `EDITOR_VERSION_DEBOUNCE_MS = 1_000L`, `EDITOR_GROUPS_MAX = 5_000`.
 

@@ -47,6 +47,18 @@ class PhoneEditorJsonTest {
         assertEquals(kotlinx.serialization.json.JsonNull, plain["g"])
     }
 
+    /** (Fix pass 2026-11-29) `h` is hidden by the user or a rule, so a rule-hidden row never shows as "Shown". */
+    @Test
+    fun hiddenIncludesRuleHidden() {
+        val c = PhoneEditorJson.channel(channel, "lSRi-vbkGy_qKMjRtVNJfg", null)
+        assertEquals("true" to "true", c["h"]!!.jsonPrimitive.content to c["rh"]!!.jsonPrimitive.content)
+        val shown = PhoneEditorJson.channel(channel.copy(ruleHidden = false, rulePattern = null), "lSRi-vbkGy_qKMjRtVNJfg", null)
+        assertEquals("false", shown["h"]!!.jsonPrimitive.content)
+        val g = PhoneEditorJson.group(group.copy(hidden = false, ruleHidden = true), pinSet = false)
+        assertEquals("true" to "true", g["h"]!!.jsonPrimitive.content to g["rh"]!!.jsonPrimitive.content)
+        assertEquals("false", PhoneEditorJson.group(group.copy(hidden = false), pinSet = false)["h"]!!.jsonPrimitive.content)
+    }
+
     @Test
     fun errorsCarryVersionPinAndWhy() {
         val e = PhoneEditorJson.error("ended", 9, pinSet = true, why = "stopped_on_tv")

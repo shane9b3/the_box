@@ -71,8 +71,14 @@ class FakePhoneEditorRepository : ChannelEditorRepository {
     private fun chOut(c: Ch, a: ParentalAccess) = locking(a) && (c.locked || groupOut(gr(c.group), a))
     private fun effGroup(c: Ch) = if (gr(c.group) != null) c.group else c.providerGroup
 
+    /** Thrown by the next read (consumed once). */
+    @Volatile var readThrows: Throwable? = null
+    /** Thrown by the next write (consumed once). */
+    @Volatile var writeThrows: Throwable? = null
+
     private fun slowRead() {
         if (readDelayMs > 0) Thread.sleep(readDelayMs)
+        readThrows?.let { readThrows = null; throw it }
     }
 
     override suspend fun playlistExists(playlistId: Long) = true
@@ -127,6 +133,17 @@ class FakePhoneEditorRepository : ChannelEditorRepository {
         }.also { readsCompleted.incrementAndGet() }
     }
 
+    /** K2: a moved channel whose provider group is locked out under [access] keeps `movedFrom` = "". */
+    override suspend fun channelRows(ids: LongArray, from: Int, to: Int, access: ParentalAccess): List<EditorChannelRow?> {
+        val rows = channelRows(ids, from, to)
+        return synchronized(lock) {
+            rows.map { r ->
+                val c = r?.let { row -> channels.firstOrNull { it.key == row.stableKey } }
+                if (r?.movedFrom != null && c != null && groupOut(gr(c.providerGroup), access)) r.copy(movedFrom = "") else r
+            }
+        }
+    }
+
     override suspend fun indexOf(ids: LongArray, playlistId: Long, stableKey: String): Int? = synchronized(lock) {
         val id = channels.firstOrNull { it.key == stableKey }?.id ?: return null
         ids.indexOf(id).takeIf { it >= 0 }
@@ -146,6 +163,7 @@ class FakePhoneEditorRepository : ChannelEditorRepository {
         writesStarted.incrementAndGet()
         writeGate?.await(10, TimeUnit.SECONDS)
         if (writeDelayMs > 0) Thread.sleep(writeDelayMs)
+        writeThrows?.let { writeThrows = null; throw it }
         writes += Call(write, access, origin)
         nextResult?.let { nextResult = null; return it }
         return synchronized(lock) { apply(write, access, origin) }

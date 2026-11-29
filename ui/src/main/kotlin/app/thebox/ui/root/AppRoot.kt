@@ -508,6 +508,14 @@ fun AppRoot(
                             app.thebox.ui.settings.SettingsPanel(settingsMachine, lowEnd)
                         }
                     }
+                    // (Phone editor §8.3) Not over full-screen playback (a FULL hole, the sleeping screen, boot) nor on the
+                    // phone page; a flat pill, a sibling after HoleChrome (RootTreeRuleTest). (Code review 2026-11-29 nit)
+                    // Composed before the reminder card, the update card, the PIN pad and the toast, so a modal draws over it.
+                    phoneChip?.invoke(
+                        Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 64.dp),
+                        holeMode == HoleMode.FULL || screenOff || bootBlank,
+                        shown == ScreenMode.SETTINGS && phoneRoute,
+                    )
                     if (shown == ScreenMode.GUIDE || shown == ScreenMode.FULL) {
                         ui.reminder?.let { ReminderCard(it, Modifier.align(Alignment.BottomEnd).padding(end = reminderEnd.dp, bottom = toastBottom.dp)) }
                     }
@@ -517,13 +525,6 @@ fun AppRoot(
                     // U-L5 (code review 2026-10-16): the countdown reads the clock `lockedUntilMs` came from (DebugOverrides).
                     ui.pin?.let { app.thebox.ui.parental.PinPadView(it, nowMs = app.thebox.core.diag.DebugOverrides::nowMs) }
                     toast?.let { (_, text) -> ToastView(text, Modifier.align(Alignment.BottomStart).padding(start = PlayerUi.TOAST_L.dp, bottom = toastBottom.dp)) }
-                    // (Phone editor §8.3) Not over full-screen playback (a FULL hole, the sleeping screen, boot) nor on the
-                    // phone page; a flat pill, a sibling after HoleChrome (RootTreeRuleTest).
-                    phoneChip?.invoke(
-                        Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 64.dp),
-                        holeMode == HoleMode.FULL || screenOff || bootBlank,
-                        shown == ScreenMode.SETTINGS && phoneRoute,
-                    )
                 }
             }
         }

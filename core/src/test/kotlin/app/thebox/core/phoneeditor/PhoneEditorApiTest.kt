@@ -251,6 +251,46 @@ class PhoneEditorApiTest {
         assertEquals(listOf("xcat:2"), page.json["rows"]!!.jsonArray.map { it.jsonObject["k"]!!.jsonPrimitive.content })
     }
 
+    /** Code review 2026-11-29 K2: `mv` never names a provider group the phone may not list. */
+    @Test
+    fun aChannelMovedOutOfALockedGroupDoesNotNameIt() {
+        val env = basic()
+        env.repo.group("xcat:4", "Private", locked = true)
+        env.repo.channel("xc:11", "Secret", "xcat:4").group = "xcat:1" // moved on the TV into News
+        env.repo.ch("xc:6").group = "xcat:1" // and an unlocked one
+        val rig = Rig(env)
+        fun mvOf(name: String, res: Res) = res.json["rows"]!!.jsonArray.map { it.jsonObject }
+            .first { it["n"]!!.jsonPrimitive.content == name }["mv"]?.jsonPrimitive?.content
+        // No PIN: nothing is locked out, the name shows.
+        assertEquals("Private", mvOf("Secret", rig.channelsOpen("group", g = "xcat:1")))
+        // A PIN set (the TV unlocked): still "moved", but the locked group's name stays on the TV.
+        env.pin(set = true, unlocked = true)
+        for (open in listOf(rig.channelsOpen("group", g = "xcat:1"), rig.channelsOpen())) {
+            assertEquals(200, open.status, open.text)
+            assertEquals("", mvOf("Secret", open), "moved, no name")
+            assertEquals("Sports", mvOf("Sport 6", open), "an unlocked group keeps its name")
+            assertFalse("Private" in open.text, open.text)
+        }
+        // And on a later page too.
+        val snap = rig.channelsOpen().json["snap"]!!.jsonPrimitive.content
+        val page = rig.get("/api/ed/channels/rows", mapOf("snap" to snap, "from" to "0"))
+        assertEquals("", mvOf("Secret", page))
+    }
+
+    /** Code review 2026-11-29 K3: the locked-out count is a group view's note only, never a name oracle. */
+    @Test
+    fun lockedOutIsCountedInGroupViewsOnly() {
+        val env = basic()
+        env.repo.channel("xc:12", "Playboy", "xcat:1", locked = true)
+        env.pin(set = true)
+        val rig = Rig(env)
+        fun lockedOut(r: Res): Int { assertEquals(200, r.status, r.text); return r.json["lockedOut"]!!.jsonPrimitive.int }
+        assertEquals(1, lockedOut(rig.channelsOpen("group", g = "xcat:1")), "the group's note row")
+        for (q in listOf("P", "Pl", "Play", "Playb", "Playc", "News")) assertEquals(0, lockedOut(rig.channelsOpen("find", q = q)), "find $q")
+        assertEquals(0, lockedOut(rig.channelsOpen()), "All")
+        assertEquals(0, lockedOut(rig.channelsOpen(f = "hidden")), "All, hidden")
+    }
+
     @Test
     fun hiddenGroupsAreListedOnlyWhenAsked() {
         val env = basic()
@@ -636,6 +676,23 @@ class PhoneEditorApiTest {
         awaitValue { rig.repo.readsCompleted.get().takeIf { it > before } }
     }
 
+    /** (Fix pass 2026-11-29, review "unverified suspicions" 4) A CancellationException inside a live read or write is not an end. */
+    @Test
+    fun aCancellationInsideALiveSessionIsNotTheEnd() {
+        val rig = Rig(basic())
+        rig.groupsOpen() // ready
+        rig.repo.readThrows = kotlinx.coroutines.CancellationException("inner")
+        val r = rig.get("/api/ed/groups/names")
+        assertEquals(503, r.status, r.text)
+        assertEquals(PhoneEditorWire.E_SLOW, r.error)
+        assertEquals(200, rig.get("/api/ed/groups/names").status)
+        rig.repo.writeThrows = kotlinx.coroutines.CancellationException("inner")
+        val w = rig.write("hideGroups", { mapOf("hidden" to JsonPrimitive(true), "keys" to strs("xcat:1")) })
+        assertEquals(409, w.status, w.text)
+        assertEquals(PhoneEditorWire.E_STORAGE, w.error)
+        assertEquals(200, rig.write("hideGroups", { mapOf("hidden" to JsonPrimitive(true), "keys" to strs("xcat:1")) }).status, "the lane still runs")
+    }
+
     @Test
     fun atMostTwoReadsRunAtOnce() {
         val rig = Rig(basic())
@@ -681,6 +738,24 @@ class PhoneEditorApiTest {
         // The old playlist's handles are gone with it.
         val r = rig.write("hideChannels", { mapOf("hidden" to JsonPrimitive(true), "keys" to strs(h)) }, pl = 8)
         assertEquals(PhoneEditorWire.E_GONE, r.error)
+    }
+
+    /** Code review 2026-11-29 K8: page loads in flight (or a read past its 503) never make a switch answer 429. */
+    @Test
+    fun aPlaylistSwitchIsNotBehindTheReadPermits() {
+        val env = basic()
+        env.playlistList = listOf(PhonePlaylist(7, "Provider A", 10), PhonePlaylist(8, "Provider B", 0))
+        val rig = Rig(env, readTimeoutMs = 150)
+        rig.get("/api/ed/playlists") // ready
+        rig.repo.readDelayMs = 800
+        // Both read permits held: one read in flight, one past its 503 still running in the background.
+        val inFlight = thread { rig.get("/api/ed/groups/names") }
+        assertEquals(503, rig.get("/api/ed/groups/names").status)
+        assertEquals(PhoneEditorWire.E_TOO_FAST, rig.get("/api/ed/groups/names").error, "the read permits are taken")
+        val sw = rig.post("/api/ed/playlist", "{\"id\":8,\"rid\":\"${rid()}\"}")
+        assertEquals(200, sw.status, sw.text)
+        assertEquals(8L, rig.editor!!.stateJson()["playlistId"]!!.jsonPrimitive.long)
+        inFlight.join(3_000)
     }
 
     @Test

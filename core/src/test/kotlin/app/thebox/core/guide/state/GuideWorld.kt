@@ -159,6 +159,13 @@ class GuideWorld(
     /** Sends the deferred lookup answers (in order). */
     fun answerHolding() { val a = heldAnswers.toList(); heldAnswers.clear(); a.forEach { send(it) } }
 
+    /** (Code review 2026-11-29 K10) True: a loadLineup's Lineup and Window wait for [answerLineups] (a load in flight). */
+    var holdLineups = false
+    private val heldLineups = ArrayList<GuideEvent>()
+
+    /** Sends the held lineup answers (in order). */
+    fun answerLineups() { val a = heldLineups.toList(); heldLineups.clear(); a.forEach { send(it) } }
+
     private inner class Sim : GuideEffects by calls {
         override fun findSourceHolding(token: Long, sources: List<GuideSource>, rowId: Long) {
             calls.findSourceHolding(token, sources, rowId)
@@ -175,10 +182,11 @@ class GuideWorld(
             } else {
                 rows.rows = channels
             }
-            queue += GuideEvent.Lineup(l)
+            val out = if (holdLineups) heldLineups else queue
+            out += GuideEvent.Lineup(l)
             if (source in members) {
-                queue += GuideEvent.Window(GuideFixtures.windowData(GuideFixtures.syntheticRows(l.rowIds.size, FROM, TO), fromMin = FROM, toMin = TO))
-            } else if (source !is GuideSource.Favourites) queue += GuideEvent.Window(data)
+                out += GuideEvent.Window(GuideFixtures.windowData(GuideFixtures.syntheticRows(l.rowIds.size, FROM, TO), fromMin = FROM, toMin = TO))
+            } else if (source !is GuideSource.Favourites) out += GuideEvent.Window(data)
         }
         override fun tune(channel: GuideChannel, lineup: GuideLineup) { calls.tune(channel, lineup); tuneTo(channel) }
         override fun playArchive(channel: GuideChannel, info: ProgrammeInfo) { calls.playArchive(channel, info); if (archiveSucceeds) tuneTo(channel, MiniPhase.CONNECTING, archive = true) }

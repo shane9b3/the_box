@@ -227,7 +227,7 @@ class LanPhoneLink(
         _state.value = LanServerState(ServerPhase.CLOSED, purpose = PhonePurpose.CHANNEL_EDITOR, phoneWrites = phoneWrites, lastPhoneWriteAtMs = lastPhoneWriteAtMs)
         scope.launch {
             delay(LanLimits.EDITOR_STOP_GRACE_MS)
-            if (session === s) stopNow()
+            stopNow(expected = s) // (code review 2026-11-29 nit) the identity check and the stop under one lock
         }
     }
 
@@ -237,10 +237,15 @@ class LanPhoneLink(
         if (!linger) stopNow()
     }
 
-    private fun stopNow() {
-        zeroUntaken()
+    /**
+     * Ends the running session. [expected] non-null (a delayed stop): only when that session is still the current one,
+     * checked under [lock] together with the teardown, so a [start] that runs in between is never killed.
+     */
+    private fun stopNow(expected: PairingSession? = null) {
         val srv: LanHttpServerImpl?
         synchronized(lock) {
+            if (expected != null && session !== expected) return
+            zeroUntaken()
             srv = server
             server = null
             session?.end(null)
@@ -257,7 +262,10 @@ class LanPhoneLink(
         }
         srv?.stop()
         spoolDir.listFiles()?.forEach { it.delete() }
-        if (_state.value.phase != ServerPhase.FAILED) _state.value = LanServerState(ServerPhase.CLOSED, purpose = purpose)
+        synchronized(lock) {
+            // A session started meanwhile keeps its own state.
+            if (server == null && _state.value.phase != ServerPhase.FAILED) _state.value = LanServerState(ServerPhase.CLOSED, purpose = purpose)
+        }
     }
 
     /** (Phone editor) A phone write landed: the TV's chip and Settings row show it. */
@@ -283,10 +291,10 @@ class LanPhoneLink(
         }
         a.reportStatus(text, done)
         if (done && purpose == PhonePurpose.SETUP) {
-            val s = session
+            val s = session ?: return
             scope.launch {
                 delay(LanLimits.DONE_GRACE_MS)
-                if (session === s) stopNow()
+                stopNow(expected = s)
             }
         }
     }
@@ -305,7 +313,7 @@ class LanPhoneLink(
         when {
             a.folderSignedIn -> scope.launch {
                 delay(doneGraceMs)
-                if (session === s) stopNow()
+                stopNow(expected = s)
             }
             a.folderExhausted -> scope.launch {
                 delay(doneGraceMs)

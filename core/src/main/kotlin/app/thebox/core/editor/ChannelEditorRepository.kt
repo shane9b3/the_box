@@ -21,6 +21,14 @@ interface ChannelEditorRepository {
     /** Ordered process-local channel row ids of a list (the guide's LongArray approach, GuideQueries.lineup). */
     suspend fun channels(playlistId: Long, list: EditorList, filter: EditorFilter, access: ParentalAccess): ChannelList
     suspend fun channelRows(ids: LongArray, from: Int, to: Int): List<EditorChannelRow?>
+
+    /**
+     * (Phone editor fix pass, code review 2026-11-29 K2) [channelRows] for a reader under [access]: a channel moved out
+     * of a provider group that is locked out under [access] keeps [EditorChannelRow.movedFrom] non-null (it is still
+     * "moved") but empty, so the locked group's name never reaches that reader. The default (no access filter) is for
+     * fakes; `ChannelEditorRepositoryImpl` implements it.
+     */
+    suspend fun channelRows(ids: LongArray, from: Int, to: Int, access: ParentalAccess): List<EditorChannelRow?> = channelRows(ids, from, to)
     suspend fun indexOf(ids: LongArray, playlistId: Long, stableKey: String): Int?
     suspend fun summarize(playlistId: Long, target: ChannelTarget, access: ParentalAccess): SelectionSummary
     suspend fun locate(playlistId: Long, list: EditorList, filter: EditorFilter, access: ParentalAccess, number: Int): Int?

@@ -2075,7 +2075,10 @@ class GuideStateMachineImpl(
             // (Phone editor §4, review S8) The current group left the Sources (hidden, emptied or a custom group deleted,
             // e.g. from the phone) while its playlist's All channels are still listed: move to All with the tuned row
             // focused (it falls back to the first row when that row is not in the playlist's All).
-            val src = lineup?.source ?: requestedSource
+            // (Code review 2026-11-29 K10) Keyed on the requested source first: until the All lineup lands, `lineup` still
+            // holds the vanished group, and every Sources emission in that window would repeat the move (another load,
+            // another persisted write, and the focus row reset).
+            val src = requestedSource ?: lineup?.source
             if (src is GuideSource.Group && entries.none { it.source == src } &&
                 entries.any { it.section == SourceSection.ALL && it.source == GuideSource.All(src.playlistId) }
             ) {
@@ -2086,7 +2089,9 @@ class GuideStateMachineImpl(
         // (M5, §3.9.5) After a relock, a locked current group moves to All channels of its playlist at now. The flag stays
         // until the re-queried entries show the group locked (an answer still in flight from OPEN lists it unlocked).
         if (relockMovePending && parental.access != ParentalAccess.OPEN) {
-            val src = lineup?.source ?: requestedSource
+            // (K10) The requested source first, as above: a move already on its way to All is not made again (with no
+            // focus row, which would wipe the tuned-row focus the S8 move set).
+            val src = requestedSource ?: lineup?.source
             val entry = sources.firstOrNull { it.source == src }
             if (src !is GuideSource.Group || (entry != null && !entry.locked && src !in parental.openedAnyway)) Unit
             else if (moveOffLockedSource()) relockMovePending = false

@@ -224,6 +224,21 @@ class RootTreeRuleTest {
         assertEquals("the video layer is still the root's first child", video.parentInfo, sink.parentInfo)
     }
 
+    /** (Code review 2026-11-29 nit) The chip is composed before the PIN pad: the modal draws over it, not under it. */
+    @Test
+    fun phoneChipIsDrawnUnderThePinPad() {
+        val pin = app.thebox.core.parental.PinPromptState(null, app.thebox.core.parental.PinPadMode.VERIFY, 0)
+        showWithChip(GuideUiState(tuned = playing(), pin = pin))
+        fun androidx.compose.ui.semantics.SemanticsNode.has(tag: String): Boolean =
+            config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.TestTag) == tag || children.any { it.has(tag) }
+        // Semantics children come in the sink's (z-sorted) child order, the order they draw in.
+        val slots = rule.onNodeWithTag(KEY_SINK_TAG, useUnmergedTree = true).fetchSemanticsNode().children
+        val chip = slots.indexOfFirst { it.has(app.thebox.ui.setup.PHONE_EDITOR_CHIP_TAG) }
+        val pad = slots.indexOfFirst { it.has(app.thebox.ui.parental.PIN_PAD_TAG) }
+        assertTrue("both drawn in the key sink ($chip, $pad)", chip >= 0 && pad >= 0)
+        assertTrue("the chip draws before (under) the PIN pad ($chip, $pad)", chip < pad)
+    }
+
     @Test
     fun phoneChipIsNotDrawnOverFullScreenPlayback() {
         showWithChip(GuideUiState(mode = ScreenMode.FULL, tuned = playing()))

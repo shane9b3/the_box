@@ -90,7 +90,7 @@ body.ed{display:flex;flex-direction:column;position:fixed;inset:0;width:100%;ove
 .li.sel{background:rgba(92,168,242,.10)}
 .li.lifted{z-index:6;background:#1A202B;border-top:1px solid var(--line2);border-bottom-color:var(--line2)}
 .ed-list.dragging .li:not(.lifted){transition:transform .12s ease-out}
-.grip{flex:none;width:48px;height:var(--row);touch-action:none;cursor:grab;color:var(--fg3);-webkit-user-select:none;user-select:none}
+.grip{flex:none;width:48px;height:var(--row);touch-action:none;cursor:grab;color:var(--fg3);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .grip::before{content:"";width:18px;height:14px;background:linear-gradient(currentColor,currentColor) 0 0/100% 2px no-repeat,linear-gradient(currentColor,currentColor) 0 6px/100% 2px no-repeat,linear-gradient(currentColor,currentColor) 0 12px/100% 2px no-repeat}
 .lifted .grip{cursor:grabbing;color:var(--fg)}
 .chk{flex:none;width:48px;height:var(--row)}

@@ -73,11 +73,11 @@ class PhoneSetupViewModel @Inject constructor(
         .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /**
-     * (Phone editor §8.3, review S4) What the root's chip draws: only changes of "live" or of the last phone write get
-     * through, never the server state's ticking request clock.
+     * (Phone editor §8.3, review S4) What the root's chip draws: only changes of "live" get through, never the server
+     * state's ticking request clock or (code review 2026-11-29 nit) each phone write, which the chip does not show.
      */
     val editorChip: StateFlow<EditorChip?> = combine(phone.state, stopRequested) { s, stopping ->
-        if (!stopping && isLiveEditor(s)) EditorChip(live = true, lastPhoneWriteAtMs = s.lastPhoneWriteAtMs) else null
+        if (!stopping && isLiveEditor(s)) EditorChip(live = true) else null
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Shown at (the isolation hint's clock) and whether a VPN is on, read once per opening. */
@@ -171,10 +171,30 @@ class PhoneSetupViewModel @Inject constructor(
         return effect
     }
 
+    /**
+     * (Code review 2026-11-29 K11, review B1) MainActivity's phone-page key: [editorPaired] is computed here, from the
+     * open page's [purpose] and the live state, so BACK on a connected CHANNEL_EDITOR screen is LEAVE_KEEP (the session
+     * stays) and the wiring is covered by the view model's tests. [handled] says what the key handler returns.
+     */
+    fun key(action: BoxAction, typeOnTvShown: Boolean, purpose: PhonePurpose): PhoneScreenEffect? =
+        act(action, typeOnTvShown, editorPaired = purpose == PhonePurpose.CHANNEL_EDITOR && editorLive.value)
+
     private fun isLiveEditor(s: LanServerState) =
         s.purpose == PhonePurpose.CHANNEL_EDITOR && (s.phase == ServerPhase.PAIRED || s.phase == ServerPhase.RECEIVED)
 
     override fun onCleared() = close()
+
+    companion object {
+        /**
+         * (K11) The settings key handler's answer for [effect]: true = consumed; false lets the settings machine pop the
+         * page (LEAVE stopped the session, LEAVE_KEEP kept it; neither the pop nor this answer stops anything).
+         */
+        fun handled(effect: PhoneScreenEffect?, action: BoxAction): Boolean = when (effect) {
+            PhoneScreenEffect.TYPE_ON_TV, PhoneScreenEffect.KEEP_WATCHING, PhoneScreenEffect.STOP_EDITOR -> true
+            PhoneScreenEffect.LEAVE, PhoneScreenEffect.LEAVE_KEEP -> false
+            null -> action != BoxAction.BACK
+        }
+    }
 }
 
 /**

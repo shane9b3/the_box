@@ -382,7 +382,11 @@
     dup_group: 'A group named “{name}” already exists.',
     groups_cap: 'Only the first 5,000 groups are listed. Rename or hide the others on the TV.',
     delete_group: 'Delete “{name}”? Its {n} channels go back to their original groups.',
-    load_fail: 'The TV could not load this list. Check that this phone is on the same Wi-Fi as the TV, then try again.'
+    load_fail: 'The TV could not load this list. Check that this phone is on the same Wi-Fi as the TV, then try again.',
+    group_gone: 'That group was deleted, locked or left the playlist on the TV, so it cannot be opened. Pick another group.',
+    place_moved: 'The list changed before “{name}” could be moved, so it stayed where it was. Move it again.',
+    place_wait: 'The TV did not send the rows around the new position in time, so “{name}” stayed where it was. Check the Wi-Fi, then move it again.',
+    place_busy: 'The previous move is still being saved. Try again in a moment.'
   };
 
   /** All error codes the wire can carry (PhoneEditorWire.kt) plus the client-side ones: each must have a text. */
@@ -408,22 +412,35 @@
 
   // ---- write lane (optimistic updates, B4) ------------------------------------------------------------------------
   // env: { rid(), pl(), snapshot(), restore(snap), send(body) -> Promise<{status, body}> (rejects on network/timeout),
-  //        later(fn, ms), onEvent(ev) }
+  //        later(fn, ms), onEvent(ev), stamp()?, stale(entry)? }
+  // stamp() names the list the optimistic patch went into (generation + snapshot, review K4): a rollback restores the
+  // copy only into that same list; for any other list it calls stale(entry) (reopen) instead.
+  // sent() counts the writes the server has processed or may still process (the stale-open check, B4). A write whose
+  // outcome stays unknown after the resend no longer counts (review K5): it may never have reached the TV (a 503 from
+  // the ready wait, a dropped socket), and if it lands after all the version bump reopens the list anyway.
 
   function createLane(env) {
     var q = [];
     var inflight = null;
     var sent = 0;
+    var unsure = 0;
     var ended = false;
 
     function emit(ev) { env.onEvent(ev); }
 
+    function stampNow() { return env.stamp ? env.stamp() : null; }
+
     function rollback(entry) {
       var idx = q.indexOf(entry);
       if (idx < 0) return;
-      env.restore(entry.pre);
       q.splice(idx, 1);
+      if (entry.stamp !== stampNow()) {          // another list is open now: never restore rows into it (K4)
+        if (env.stale) env.stale(entry);
+        return;
+      }
+      env.restore(entry.pre);
       for (var k = idx; k < q.length; k++) {   // later pending edits are re-applied on the restored state
+        if (q[k].stamp !== entry.stamp) continue;
         q[k].pre = env.snapshot();
         if (q[k].apply) q[k].apply();
       }
@@ -462,6 +479,8 @@
         return;
       }
       q.splice(q.indexOf(entry), 1);   // kept optimistic: the reopen will tell
+      sent = Math.max(0, sent - 1);    // K5: it may never have reached the TV; it must not hold every reopen back
+      unsure++;
       finish(entry, { type: 'unknown', entry: entry, code: code, resending: false });
     }
 
@@ -483,7 +502,7 @@
         if (ended || q.length >= WRITE_QUEUE_MAX) return null;
         var rid = env.rid();
         var body = Object.assign({ pl: env.pl(), rid: rid, op: spec.op }, spec.fields || {});
-        var entry = { rid: rid, body: body, apply: spec.apply, pre: env.snapshot(), state: 'queued', tries: 0, spec: spec };
+        var entry = { rid: rid, body: body, apply: spec.apply, pre: env.snapshot(), state: 'queued', tries: 0, spec: spec, stamp: stampNow() };
         if (spec.apply) spec.apply();
         q.push(entry);
         sent++;
@@ -492,25 +511,38 @@
       },
       pending: function () { return q.length; },
       sent: function () { return sent; },
-      reset: function () { q = []; inflight = null; sent = 0; ended = false; }
+      unsure: function () { return unsure; },
+      reset: function () { q = []; inflight = null; sent = 0; unsure = 0; ended = false; }
     };
   }
 
   // ---- reopen policy (S5, B4) -------------------------------------------------------------------------------------
 
   /**
-   * May a version-triggered reopen run now? s = {now, lastReopenMs, recent:[ms], writesPending, dragging, lastScrollMs}.
-   * Returns {ok, wait} (wait in ms before asking again).
+   * May a version-triggered reopen run now? s = {now, lastReopenMs, recent:[ms], writesPending, dragging, placing,
+   * lastScrollMs}. Returns {ok, wait} (wait in ms before asking again).
    */
   function reopenGate(s) {
-    if (s.writesPending > 0 || s.dragging) return { ok: false, wait: 300 };
+    if (s.writesPending > 0 || s.dragging || s.placing) return { ok: false, wait: 300 };
     var sinceScroll = s.now - s.lastScrollMs;
     if (sinceScroll < 400) return { ok: false, wait: 400 - sinceScroll };
     var since = s.now - s.lastReopenMs;
     if (since < 2000) return { ok: false, wait: 2000 - since };
-    var recent = (s.recent || []).filter(function (t) { return s.now - t < 60000; });
-    if (recent.length >= 20) return { ok: false, wait: recent[0] + 60000 - s.now };
+    var b = openBudgetWait(s.recent, s.now);
+    if (b > 0) return { ok: false, wait: b };
     return { ok: true, wait: 0 };
+  }
+
+  var OPENS_PER_MIN = 20;   // the page's own budget for opens it sends by itself; the TV allows 60 (S5)
+
+  /**
+   * Milliseconds until an automatic open (a reopen, a stale-drop or error retry) fits the budget of
+   * [OPENS_PER_MIN] opens in any 60 s; [recent] holds the send times of every open, the user's own included.
+   */
+  function openBudgetWait(recent, now) {
+    var r = (recent || []).filter(function (t) { return now - t < 60000; }).sort(function (a, b) { return a - b; });
+    if (r.length < OPENS_PER_MIN) return 0;
+    return Math.max(1, r[r.length - OPENS_PER_MIN] + 60000 - now);
   }
 
   /**
@@ -530,8 +562,162 @@
    */
   function openBase(wd, wdBase, sent, forced) {
     if (typeof wd !== 'number') return wdBase;
-    if (wdBase === null || forced) return wd - sent;
+    // wd above base + sent: a write the page gave up on landed after all (K5); re-base so the slack does not pile up.
+    if (wdBase === null || forced || wd - wdBase > sent) return wd - sent;
     return wdBase;
+  }
+
+  // ---- list opens that fail ------------------------------------------------------------------------------------
+  /**
+   * What the page does with a failed list open: 'ignore' (dropped unsent), 'ended', 'forbidden', 'leave_group' (409
+   * `gone` on a group open: the group was deleted, purged or newly locked out; review K7), 'blocked' (no playlist),
+   * or 'retry' (later, within the open budget).
+   */
+  function openFailure(kind, status, code) {
+    if (status === -1) return 'ignore';
+    if (status === 401 || status === 410) return 'ended';
+    if (status === 403) return 'forbidden';
+    if (kind === 'group' && status === 409 && code === 'gone') return 'leave_group';
+    if (code === 'no_playlist') return 'blocked';
+    return 'retry';
+  }
+
+  // ---- placing (drag and menu; review K1) -------------------------------------------------------------------------
+
+  function isTmp(k) { return typeof k === 'string' && k.indexOf('tmp:') === 0; }
+
+  /**
+   * The list a place was asked on: cap = {gen, snap, count} as captured at drag start or when the menu opened;
+   * cur = the same now, plus ended. null = still that list; else why not ('ended' / 'moved').
+   */
+  function placeCheck(cap, cur) {
+    if (cur.ended) return 'ended';
+    if (cap.gen !== cur.gen || cap.snap !== cur.snap || cap.count !== cur.count) return 'moved';
+    return null;
+  }
+
+  /**
+   * What placing the row [key] at slot [to] needs now. The row is looked up by key, never by a remembered index.
+   * {status:'ok', from, fields:{keys, after?, before?}} | {status:'missing', from, pages} (anchor pages to load) |
+   * {status:'noop'} | {status:'gone'} (the row or an anchor left the list) | {status:'tmp'} (a group not saved yet).
+   */
+  function placePlan(view, key, to) {
+    var from = findKey(view, key);
+    if (from < 0) return { status: 'gone' };
+    if (to < 0 || to > view.count - 1) return { status: 'gone' };
+    if (from === to) return { status: 'noop', from: from };
+    var ix = anchorIdx(from, to, view.count);
+    var keysOut = {};
+    var missing = [];
+    var gone = false;
+    ['after', 'before'].forEach(function (side) {
+      var i = ix[side];
+      if (i === null) return;
+      var r = rowAt(view, i);
+      if (r === undefined) missing.push(i);
+      else if (r === null) gone = true;
+      else keysOut[side] = r.k;
+    });
+    if (gone) return { status: 'gone' };
+    if (missing.length) {
+      var pages = [];
+      missing.forEach(function (i) {
+        var ph = physicalOf(view.ops, i);
+        if (typeof ph !== 'number') return;
+        var p = Math.floor(ph / view.ps);
+        if (pages.indexOf(p) < 0) pages.push(p);
+      });
+      return { status: 'missing', from: from, pages: pages };
+    }
+    if (isTmp(key) || isTmp(keysOut.after) || isTmp(keysOut.before)) return { status: 'tmp' };
+    var fields = { keys: [key] };
+    if (keysOut.after !== undefined) fields.after = keysOut.after;
+    if (keysOut.before !== undefined) fields.before = keysOut.before;
+    return { status: 'ok', from: from, fields: fields };
+  }
+
+  /** The snapshot page that holds the row at logical [i]; -1 for a locally inserted row. */
+  function physicalPage(view, i) {
+    var ph = physicalOf(view.ops, i);
+    return typeof ph === 'number' ? Math.floor(ph / view.ps) : -1;
+  }
+
+  /** The snapshot page near logical [i] (an inserted row maps to its neighbours' page; review nit, was NaN). */
+  function centerPage(view, i) {
+    if (view.count <= 0) return 0;
+    i = clamp(i, 0, view.count - 1);
+    for (var d = 0; d < 4; d++) {
+      var a = i - d >= 0 ? physicalPage(view, i - d) : -1;
+      if (a >= 0) return a;
+      var b = i + d < view.count ? physicalPage(view, i + d) : -1;
+      if (b >= 0) return b;
+    }
+    return Math.floor(i / view.ps);
+  }
+
+  // ---- read queue (review K9) -------------------------------------------------------------------------------------
+
+  /**
+   * Picks the next GET of [queue] (mutated) and drops the ones no longer wanted. A task is {gen?, prio, page?}.
+   * ctx = {gen, need: {page: true} | null (no pruning), pinned: {page: true}, center}. Dropped: another generation, or
+   * a page that is neither needed by the visible range nor pinned (drag / pending place). Priority is computed now:
+   * non-page tasks keep theirs (the list open is 0), pinned pages 0.5, other pages 1 + distance from the centre page.
+   * Ties keep queue order. Returns {task | null, dropped: [tasks]}.
+   */
+  function nextRead(queue, ctx) {
+    var dropped = [];
+    var pinned = ctx.pinned || {};
+    for (var k = queue.length - 1; k >= 0; k--) {
+      var t = queue[k];
+      var stale = t.gen !== undefined && t.gen !== ctx.gen;
+      var unwanted = t.page !== undefined && ctx.need && !ctx.need[t.page] && !pinned[t.page];
+      if (stale || unwanted) { dropped.unshift(t); queue.splice(k, 1); }
+    }
+    var best = -1;
+    var bestP = Infinity;
+    for (var j = 0; j < queue.length; j++) {
+      var q = queue[j];
+      var p = q.page === undefined ? q.prio : (pinned[q.page] ? 0.5 : 1 + Math.abs(q.page - (ctx.center || 0)));
+      if (p < bestP) { bestP = p; best = j; }
+    }
+    var task = best < 0 ? null : queue.splice(best, 1)[0];
+    return { task: task, dropped: dropped };
+  }
+
+  // ---- fetch (review K6) ------------------------------------------------------------------------------------------
+
+  /**
+   * fetch() + body read that never rejects and never waits past [timeoutMs]: {status, body} with status 0 for a network
+   * error, a timeout or a body that failed to arrive. deps = {fetch, setTimeout, clearTimeout, AbortController?}.
+   */
+  function fetchJsonWith(deps, url, init, timeoutMs) {
+    init = init || {};
+    return new Promise(function (resolve) {
+      var done = false;
+      var ctl = deps.AbortController ? new deps.AbortController() : null;
+      if (ctl) init.signal = ctl.signal;
+      function finish(res) {
+        if (done) return;
+        done = true;
+        deps.clearTimeout(timer);
+        resolve(res);
+      }
+      function fail() { finish({ status: 0, body: {} }); }
+      var timer = deps.setTimeout(function () {
+        if (ctl) { try { ctl.abort(); } catch (e) { /* already done */ } }
+        fail();                                 // also where AbortController is missing: never wait forever
+      }, timeoutMs || 15000);
+      var p;
+      try { p = deps.fetch(url, init); } catch (e) { fail(); return; }
+      Promise.resolve(p).then(function (r) {
+        return Promise.resolve(r.text()).then(function (t) {
+          var b = {};
+          try { b = t ? JSON.parse(t) : {}; } catch (e) { b = {}; }
+          if (!b || typeof b !== 'object') b = {};
+          finish({ status: r.status, body: b });
+        });
+      }).then(null, fail);
+    });
   }
 
   // ---- selection (7.5) --------------------------------------------------------------------------------------------
@@ -599,6 +785,9 @@
     applyHide: applyHide, applyRename: applyRename, applyMove: applyMove, applyPlace: applyPlace, eachRow: eachRow,
     newRid: newRid, classify: classify, notProcessed: notProcessed, errorText: errorText, text: text,
     createLane: createLane, reopenGate: reopenGate, staleOpen: staleOpen, openBase: openBase,
+    openBudgetWait: openBudgetWait, OPENS_PER_MIN: OPENS_PER_MIN, openFailure: openFailure,
+    placeCheck: placeCheck, placePlan: placePlan, physicalPage: physicalPage, centerPage: centerPage,
+    nextRead: nextRead, fetchJsonWith: fetchJsonWith,
     newSel: newSel, selToggle: selToggle, selChecked: selChecked, selCount: selCount, selectAllInGroup: selectAllInGroup,
     selTarget: selTarget, selPatchTarget: selPatchTarget,
     plural: plural, groupSub: groupSub, dupName: dupName

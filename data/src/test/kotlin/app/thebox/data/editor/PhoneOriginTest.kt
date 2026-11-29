@@ -139,4 +139,23 @@ class PhoneOriginTest {
         }
         assertTrue("x1" in w.list(EditorList.Group("g:x"), EditorFilter.ALL, ParentalAccess.FILTERED_NO_PIN))
     }
+
+    /** Code review 2026-11-29 K2: a channel moved out of a locked-out provider group is "moved" with no name under that access. */
+    @Test
+    fun movedFromNeverNamesALockedOutProviderGroup() = runBlocking {
+        // On the TV (unlocked): x1 out of the adult group, m1 out of the hand-locked one, a2 out of Alpha, all into a custom group.
+        val k = w.customKey()
+        w.write(EditorWrite.CreateGroup(p, k, "Picks"))
+        w.write(EditorWrite.MoveChannels(p, ChannelTarget.Keys(setOf("x1", "m1", "a2")), k))
+        val ids = w.repo.channels(p, EditorList.Group(k), EditorFilter.ALL, ParentalAccess.OPEN).ids
+        suspend fun moved(access: ParentalAccess?): Map<String, String?> =
+            (if (access == null) w.repo.channelRows(ids, 0, ids.size) else w.repo.channelRows(ids, 0, ids.size, access))
+                .filterNotNull().associate { it.stableKey to it.movedFrom }
+        val names = mapOf("x1" to "Adult 18+", "m1" to "Manual", "a2" to "Alpha")
+        assertEquals("the TV's rows name every group", names, moved(null))
+        assertEquals(names, moved(ParentalAccess.OPEN))
+        assertEquals(names, moved(ParentalAccess.FILTERED_NO_PIN))
+        assertEquals("locked out: still moved, no name", mapOf("x1" to "", "m1" to "", "a2" to "Alpha"), moved(ParentalAccess.LOCKED_AUTO))
+        assertEquals("adult detection off: only the hand lock", mapOf("x1" to "Adult 18+", "m1" to "", "a2" to "Alpha"), moved(ParentalAccess.LOCKED_MANUAL_ONLY))
+    }
 }

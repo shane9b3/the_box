@@ -33,6 +33,8 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -55,7 +57,8 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * - **Reads** (S2) run as `scope.async(io)` in the link's scope; the LAN worker waits at most [readTimeoutMs] and then
  *   answers 503 `slow` while the read finishes in the background. At most [LanLimits.EDITOR_READS_MAX] at a time per
- *   session (else 429 `too_fast`); list opens at most [LanLimits.EDITOR_OPENS_PER_MIN] a minute.
+ *   session (else 429 `too_fast`); list opens at most [LanLimits.EDITOR_OPENS_PER_MIN] a minute. A playlist switch has
+ *   its own single permit (review K8), so page loads never make it answer 429.
  * - **Writes** go through one lane per session (a channel of [LanLimits.EDITOR_WRITE_QUEUE_MAX], one consumer):
  *   `repo.write(w, PhoneEditorAccess.of(env.parental()), WriteOrigin.PHONE)`, the access read when the write runs. The
  *   worker waits [writeWaitMs] for the answer, then 503 `slow` (the write keeps running). Token bucket: burst
@@ -105,6 +108,7 @@ class PhoneEditorApi(
 
     private val snapshots = PhoneEditorSnapshots()
     private val reads = Semaphore(LanLimits.EDITOR_READS_MAX)
+    private val switches = Semaphore(1)
     private val lane = Channel<Pending>(LanLimits.EDITOR_WRITE_QUEUE_MAX)
     private val rids = object : LinkedHashMap<String, RidEntry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RidEntry>?): Boolean = size > LanLimits.EDITOR_RIDS_KEPT
@@ -162,7 +166,7 @@ class PhoneEditorApi(
         val q = request.query
         return try {
             when (request.path) {
-                "/api/ed/playlists" -> if (get) read(playlists()) else err(405, W.E_BAD_REQUEST)
+                "/api/ed/playlists" -> if (get) read(block = playlists()) else err(405, W.E_BAD_REQUEST)
                 "/api/ed/playlist" -> if (post) switchPlaylist(request) else err(405, W.E_BAD_REQUEST)
                 "/api/ed/groups/open" -> if (get) groupsOpen(q) else err(405, W.E_BAD_REQUEST)
                 "/api/ed/groups/rows" -> if (get) groupsRows(q) else err(405, W.E_BAD_REQUEST)
@@ -308,7 +312,8 @@ class PhoneEditorApi(
                 listGroupName = fact.name
             }
             val cl = env.repo.channels(pid, list, filter, access)
-            val snap = Snapshot.Channels(snapshots.nextId(), pid, v, wd, access, list, filter, cl.ids, cl.hidden, cl.lockedOut, cl.listLocked, listGroupName)
+            val lockedOut = shownLockedOut(list, cl.lockedOut)
+            val snap = Snapshot.Channels(snapshots.nextId(), pid, v, wd, access, list, filter, cl.ids, cl.hidden, lockedOut, cl.listLocked, listGroupName)
             snapshots.put(snap)
             val keepKey = keep?.let { handles.resolve(pid, it) }
             val keepIndex = keepKey?.let { env.repo.indexOf(cl.ids, pid, it) }?.takeIf { it in cl.ids.indices } ?: -1
@@ -319,7 +324,7 @@ class PhoneEditorApi(
                 put("wd", wd)
                 put("count", cl.ids.size)
                 put("hidden", cl.hidden)
-                put("lockedOut", cl.lockedOut)
+                put("lockedOut", lockedOut)
                 put("listLocked", cl.listLocked)
                 put("keepIndex", keepIndex)
                 put("from", from)
@@ -348,6 +353,15 @@ class PhoneEditorApi(
         }
     }
 
+    /**
+     * (Code review 2026-11-29 K3) The `lockedOut` count the phone is told: only in a group view, the one place the
+     * design's "{n} locked channels are not shown" note row explains missing rows of a group the phone can see.
+     * - Find: always 0. The count follows the query, so one open per character would spell out a locked channel's name.
+     * - All: always 0. All aggregates the channels of locked-out groups, which the groups list leaves out without a
+     *   word; a count there would tell a locked session how big the groups it may not see are.
+     */
+    private fun shownLockedOut(list: EditorList, lockedOut: Int): Int = if (list is EditorList.Group) lockedOut else 0
+
     private suspend fun groupPage(snap: Snapshot.Groups, from: Int, n: Int, access: ParentalAccess, pinSet: Boolean): JsonArray {
         if (from >= snap.keys.size) return JsonArray(emptyList())
         val keys = snap.keys.subList(from, minOf(snap.keys.size, from + n))
@@ -358,7 +372,8 @@ class PhoneEditorApi(
     private suspend fun channelPage(snap: Snapshot.Channels, from: Int, n: Int): JsonArray {
         if (from >= snap.ids.size) return JsonArray(emptyList())
         val to = minOf(snap.ids.size, from + n)
-        val rows = env.repo.channelRows(snap.ids, from, to)
+        // K2: under the snapshot's access, so a locked-out provider group's name never travels as `mv`.
+        val rows = env.repo.channelRows(snap.ids, from, to, snap.access)
         return buildJsonArray {
             for (i in 0 until to - from) {
                 val r = rows.getOrNull(i)
@@ -371,8 +386,8 @@ class PhoneEditorApi(
      * Runs [block] off the LAN worker (S2): the worker waits [readTimeoutMs] and answers 503 `slow`, the read finishes in
      * the background and its answer is dropped. The read permit is held until the read really ends.
      */
-    private fun read(block: suspend () -> HttpResponse): HttpResponse {
-        if (!reads.tryAcquire()) return err(429, W.E_TOO_FAST)
+    private fun read(permits: Semaphore = reads, block: suspend () -> HttpResponse): HttpResponse {
+        if (!permits.tryAcquire()) return err(429, W.E_TOO_FAST)
         val d = try {
             scope.async(io) {
                 try {
@@ -387,14 +402,16 @@ class PhoneEditorApi(
                 }
             }
         } catch (e: Throwable) {
-            reads.release()
+            permits.release()
             throw e
         }
-        d.invokeOnCompletion { reads.release() }
+        d.invokeOnCompletion { permits.release() }
         return try {
             runBlocking { withTimeoutOrNull(readTimeoutMs) { d.await() } } ?: err(503, W.E_SLOW)
         } catch (e: CancellationException) {
-            endedAnswer() // the link's scope is gone: the session ended
+            // The link's scope is gone: the session ended. (Fix pass 2026-11-29, review "unverified suspicions" 4) A
+            // CancellationException thrown inside a live session's read is not an end: 410 would make the phone stop.
+            if (ended || !scope.isActive) endedAnswer() else err(503, W.E_SLOW)
         }
     }
 
@@ -402,7 +419,9 @@ class PhoneEditorApi(
         val o = PhoneEditorJson.parse(body(request)) ?: throw Reject(400, W.E_BAD_REQUEST)
         val id = o.long("id") ?: throw Reject(400, W.E_BAD_REQUEST)
         if (o.str("rid")?.let(W::isRid) != true) throw Reject(400, W.E_BAD_REQUEST)
-        return read {
+        // K8: not behind the 2 read permits (page loads in flight or a read past its 503 still hold them): a switch is
+        // one cheap `playlists()` call, on its own single permit so switches still run one at a time.
+        return read(switches) {
             if (env.playlists().none { it.id == id }) return@read err(404, W.E_NO_PLAYLIST)
             synchronized(lock) {
                 if (current != id) {
@@ -502,7 +521,10 @@ class PhoneEditorApi(
     private suspend fun repoWrite(w: EditorWrite, access: ParentalAccess): WriteResult = try {
         env.repo.write(w, access, WriteOrigin.PHONE)
     } catch (e: CancellationException) {
-        throw e
+        // Only the lane's own cancellation ends it; one thrown inside a write must not kill the session's only consumer.
+        if (!currentCoroutineContext().isActive) throw e
+        BoxLog.w(TAG, "write failed: ${e.javaClass.simpleName}")
+        WriteResult.Failed(WriteFailure.STORAGE)
     } catch (e: Exception) {
         BoxLog.w(TAG, "write failed: ${e.javaClass.simpleName}")
         WriteResult.Failed(WriteFailure.STORAGE)

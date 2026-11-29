@@ -49,7 +49,13 @@ object LanLimits {
     const val EDITOR_NAME_MAX = 80
     const val EDITOR_QUERY_MAX = 100
     const val EDITOR_SNAPSHOTS_MAX = 4
-    const val EDITOR_HANDLES_MAX = 60_000
+    /**
+     * (Code review 2026-11-29 nit) 20,000, not 60,000: an entry (22-char handle, `Entry`, map node, a stable key of up
+     * to 120 characters) is about 130–350 B on ART (UTF-16 strings on API 25), so 60,000 could reach 15–20 MB on a Fire
+     * TV Stick. The phone holds at most 12 pages × 60 rows plus 500 selected keys, so 20,000 (≈ 3–7 MB) is still
+     * about 16× what it can address at once; an evicted handle answers `gone` and the page reopens.
+     */
+    const val EDITOR_HANDLES_MAX = 20_000
     const val EDITOR_RIDS_KEPT = 32
     const val EDITOR_WRITE_QUEUE_MAX = 4
     const val EDITOR_WRITE_BURST = 10

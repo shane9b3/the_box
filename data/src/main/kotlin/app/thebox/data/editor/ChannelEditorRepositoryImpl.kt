@@ -145,7 +145,17 @@ class ChannelEditorRepositoryImpl @Inject constructor(
     override suspend fun channels(playlistId: Long, list: EditorList, filter: EditorFilter, access: ParentalAccess): ChannelEditorRepository.ChannelList =
         withContext(io) { db.read { EditorQueries.channelList(this, playlistId, list, filter, access) } }
 
-    override suspend fun channelRows(ids: LongArray, from: Int, to: Int): List<EditorChannelRow?> = withContext(io) {
+    override suspend fun channelRows(ids: LongArray, from: Int, to: Int): List<EditorChannelRow?> = rowsUnder(ids, from, to, null)
+
+    /**
+     * (Code review 2026-11-29 K2) Under [access], a channel moved out of a provider group that is locked out (the
+     * [EditorQueries.lockedOutGroups] predicate) is still "moved" but its `movedFrom` is "" (the shape a vanished
+     * provider group already has), so the phone never learns the name of a group it may not list.
+     */
+    override suspend fun channelRows(ids: LongArray, from: Int, to: Int, access: ParentalAccess): List<EditorChannelRow?> =
+        rowsUnder(ids, from, to, access)
+
+    private suspend fun rowsUnder(ids: LongArray, from: Int, to: Int, access: ParentalAccess?): List<EditorChannelRow?> = withContext(io) {
         val lo = from.coerceIn(0, ids.size)
         val hi = to.coerceIn(lo, ids.size)
         if (lo >= hi) return@withContext emptyList()
@@ -156,6 +166,14 @@ class ChannelEditorRepositoryImpl @Inject constructor(
                 usePrepared("$ROW_SELECT WHERE c.id IN (${marks(chunk.size, 1)})") { st ->
                     chunk.forEachIndexed { i, id -> st.bindLong(i + 1, id) }
                     while (st.step()) RawRow(st).let { raw[it.id] = it }
+                }
+            }
+            if (access != null) {
+                val moved = raw.values.filter { it.movedFrom != null && it.movedFromKey != null }
+                for (pl in moved.map { it.playlistId }.toSet()) {
+                    val out = EditorQueries.lockedOutGroups(this, pl, access)
+                    if (out.isEmpty()) continue
+                    for (r in moved) if (r.playlistId == pl && r.movedFromKey in out) r.movedFrom = ""
                 }
             }
             val ruleRows = raw.values.filter { it.ruleHidden }
@@ -856,12 +874,14 @@ class ChannelEditorRepositoryImpl @Inject constructor(
         val groupLock = st.getLong(12) != 0L
         val groupName: String? = if (st.isNull(13)) null else st.getText(13)
         val favorite = st.getLong(14) != 0L
-        val movedFrom: String? = if (st.isNull(15)) null else st.getText(15)
+        var movedFrom: String? = if (st.isNull(15)) null else st.getText(15)
         val renamed = st.getLong(16) != 0L
         val mode: String = st.getText(17)
         val rawName: String = st.getText(18)
         /** (Code review 2026-11-25, data m1) The provider group's name. */
         val providerGroup: String? = if (st.isNull(19)) null else st.getText(19)
+        /** (K2) The provider group's key (null when it is gone). */
+        val movedFromKey: String? = if (st.isNull(20)) null else st.getText(20)
         var rulePattern: String? = null
         var noEvent = false
 
@@ -898,7 +918,7 @@ class ChannelEditorRepositoryImpl @Inject constructor(
                 "cp.custom_number, c.number, c.sort_index, COALESCE(cp.custom_logo, c.logo_url), COALESCE(cp.hidden, 0), c.rule_hidden, " +
                 "${EditorQueries.OWN_LOCK}, ${EditorQueries.GROUP_LOCK}, COALESCE(gp.custom_name, g.name), ${EditorQueries.FAVORITE}, " +
                 "CASE WHEN gt.id IS NOT NULL AND (g0.id IS NULL OR gt.id != g0.id) THEN COALESCE(gp0.custom_name, g0.name, '') END, " +
-                "cp.custom_name IS NOT NULL, p.numbering_mode, c.name, g0.name " +
+                "cp.custom_name IS NOT NULL, p.numbering_mode, c.name, g0.name, g0.group_key " +
                 EditorQueries.ALL_FROM +
                 "LEFT JOIN group_prefs gp0 ON gp0.playlist_id = c.playlist_id AND gp0.kind = g0.kind AND gp0.group_key = g0.group_key "
 

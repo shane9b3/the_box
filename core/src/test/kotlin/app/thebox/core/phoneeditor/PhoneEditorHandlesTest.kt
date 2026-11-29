@@ -46,4 +46,18 @@ class PhoneEditorHandlesTest {
         assertTrue(PhoneEditorWire.isHandle(x))
         assertEquals(PhoneEditorHandles.SECRET_BYTES, PhoneEditorHandles.newSecret().size)
     }
+
+    /** (Code review 2026-11-29 nit) The default cap is 20,000 entries (memory on a Fire TV Stick), well above what a phone holds. */
+    @Test
+    fun theDefaultCapIsTwentyThousand() {
+        val h = PhoneEditorHandles(secret)
+        val first = h.encode(1, "xc:0")
+        for (i in 1 until 20_000) h.encode(1, "xc:$i")
+        assertEquals(20_000, h.size)
+        assertEquals("xc:0", h.resolve(1, first), "the 20,000th entry still fits (and refreshes the first)")
+        h.encode(1, "xc:20000")
+        assertEquals(20_000, h.size)
+        assertNull(h.resolve(1, PhoneEditorWire.handle(secret, 1, "xc:1")), "the eldest went")
+        assertTrue(12 * 60 + 500 < 20_000 / 10, "at least 10x what the phone can address at once")
+    }
 }

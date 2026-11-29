@@ -39,7 +39,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -61,6 +64,11 @@ class ChannelsPagesImpl @Inject constructor(
     private val controls: app.thebox.core.parental.ParentalControls = app.thebox.core.parental.ParentalControls.NONE,
     /** (Phone editor §8.1, S4) The "Edit on your phone" row's value follows the phone session (phase and address only). */
     private val phone: app.thebox.core.setup.lan.PhoneLink = NoPhoneLink,
+    /**
+     * (Phone editor integration) The editor's change feed: edits from the TV editor or the phone move the section's
+     * "Groups … hidden" summary while it is open. Null in tests and callers without an editor.
+     */
+    private val editor: app.thebox.core.editor.ChannelEditorRepository? = null,
 ) : SectionPages {
     /**
      * (Event channels WP-2, re-review E1) The empty-slot test of the "Hide channels with no event" switch
@@ -70,6 +78,9 @@ class ChannelsPagesImpl @Inject constructor(
 
     private val version = AtomicLong()
     private val _invalidations = MutableSharedFlow<SettingsRoute>(extraBufferCapacity = 8)
+    /** (Declared before [invalidations], which reads it.) The playlist the section's summary shows (set by [section]); the editor feed follows it. */
+    private val summaryPlaylist = kotlinx.coroutines.flow.MutableStateFlow<Long?>(null)
+
     /**
      * The page edits invalidate; so does a change of the phone session's phase or paired address (S4: not every state
      * emission, the state carries a ticking `lastRequestAtMs`). Cold: it runs only while the machine collects.
@@ -78,6 +89,27 @@ class ChannelsPagesImpl @Inject constructor(
         _invalidations.asSharedFlow(),
         phone.state.map { it.purpose to (it.phase to it.pairedFrom) }.distinctUntilChanged().drop(1)
             .map { SettingsRoute.Section(SectionId.CHANNELS) },
+        editorSummaryChanges().map { SettingsRoute.Section(SectionId.CHANNELS) },
+    )
+
+    /**
+     * (Phone editor integration) The selected playlist's group and hidden counts after an editor change (debounced
+     * [EDITOR_DEBOUNCE_MS] on top of the feed's own), emitted only when they really differ from the last ones seen: a
+     * refresh, a rename or a reorder that leaves the counts alone rebuilds nothing.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
+    private fun editorSummaryChanges(): Flow<Unit> {
+        val ed = editor ?: return kotlinx.coroutines.flow.emptyFlow()
+        return summaryPlaylist.filterNotNull().distinctUntilChanged().flatMapLatest { pid ->
+            kotlinx.coroutines.flow.flow {
+                emit(groupCounts(pid))
+                ed.changes(pid).debounce(EDITOR_DEBOUNCE_MS).collect { emit(groupCounts(pid)) }
+            }.distinctUntilChanged().drop(1)
+        }.map { }
+    }
+
+    private suspend fun groupCounts(pid: Long): List<Int> = listOf(
+        db.groupAdminDao().count(pid, LIVE), db.groupAdminDao().hiddenCount(pid), db.groupAdminDao().lockedCount(pid), db.hiddenChannelsDao().count(pid),
     )
 
     @Volatile private var selected: Long? = null
@@ -175,6 +207,7 @@ class ChannelsPagesImpl @Inject constructor(
         val playlists = db.playlistDao().all().map { PlaylistChoice(it.id, it.name) }
         val sel = selected?.takeIf { s -> playlists.any { it.id == s } } ?: playlists.firstOrNull()?.id
         selected = sel
+        summaryPlaylist.value = sel
         val summary = sel?.let { summary(it) } ?: ChannelsSummary()
         val live = phone.state.value.takeIf {
             it.purpose == app.thebox.core.settings.PhonePurpose.CHANNEL_EDITOR &&
@@ -401,6 +434,8 @@ class ChannelsPagesImpl @Inject constructor(
         private val LIVE = EntryKind.LIVE.ordinal
         /** Stable keys per `IN (…)` read (the page is `PagedList.PAGE_SIZE` rows; far under SQLite's variable limit). */
         private const val KEY_CHUNK = 500
+        /** The editor feed's extra quiet time before the section's counts are re-read. */
+        const val EDITOR_DEBOUNCE_MS = 500L
 
         /** The guide domain: WP-A's object (M5 integration). */
         val GUIDE: SettingsDomain<GuidePrefs> get() = app.thebox.core.settings.state.GuideDomain
