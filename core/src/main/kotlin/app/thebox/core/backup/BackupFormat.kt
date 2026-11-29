@@ -37,6 +37,8 @@ val BackupJson: Json = Json {
 val KNOWN_RECORD_TYPES: Set<String> = setOf(
     "settings", "playlist", "epg_source", "group_pref", "channel_pref", "fav_list", "fav", "reminder", "epg_mapping", "hide_rule",
     "secrets", "end",
+    // (Phone editor commit 0, docs/design/m6-phone-editor.md §3.5) user-made groups; restored by WP-B.
+    "custom_group",
 )
 
 /** Header `counts` keys (the restore preview reads them before the file). */

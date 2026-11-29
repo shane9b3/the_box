@@ -117,6 +117,8 @@ enum class BackupText {
     // (Event channels WP-2, docs/design/m6-event-channels.md §5.5, re-review E1) Hidden by the playlist's "Hide channels
     // with no event" switch: `backup_hidden_no_event`.
     HIDDEN_NO_EVENT,
+    // (Phone editor commit 0, docs/design/m6-phone-editor.md §8.1) The "Edit on your phone" row; _VALUE_LIVE takes the IP.
+    CHANNELS_PHONE_EDITOR, CHANNELS_PHONE_EDITOR_VALUE, CHANNELS_PHONE_EDITOR_VALUE_LIVE,
 }
 
 /** String lookup for [BackupText] (format args as in `strings_backup.xml`). */

@@ -241,7 +241,11 @@ class ChannelEditorRepositoryImpl @Inject constructor(
 
     // ------------------------------------------------------------------------------------------------ writes
 
-    override suspend fun write(write: EditorWrite, access: ParentalAccess): WriteResult = withContext(io) {
+    /** (Phone editor commit 0) Not implemented yet (WP-B, docs/design/m6-phone-editor.md §3.4). */
+    override suspend fun groupFacts(playlistId: Long, access: ParentalAccess): List<app.thebox.core.editor.GroupFact> = emptyList()
+
+    // (Phone editor commit 0) [origin] is not used yet; WP-B adds the PHONE rules (docs/design/m6-phone-editor.md §3.4).
+    override suspend fun write(write: EditorWrite, access: ParentalAccess, origin: app.thebox.core.editor.WriteOrigin): WriteResult = withContext(io) {
         try {
             try {
                 attempt(write, access, 0)
@@ -422,6 +426,8 @@ class ChannelEditorRepositoryImpl @Inject constructor(
                 forEachBound(EditorDao.RESET_CHANNEL, keys) { k -> bindLong(1, now); bindLong(2, pid); bindText(3, k) }
                 WriteResult.Done(keys.size)
             }
+            // (Phone editor commit 0) WP-B implements these (docs/design/m6-phone-editor.md §3.4).
+            is EditorWrite.CreateGroup, is EditorWrite.DeleteGroups, is EditorWrite.PlaceChannels, is EditorWrite.PlaceGroups -> REFUSED
             is EditorWrite.ResetGroups -> db.writeTransaction {
                 val keys = groupTargetKeys(this, pid, write.target)
                 if (keys.isEmpty()) return@writeTransaction GONE

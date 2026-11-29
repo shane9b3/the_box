@@ -32,6 +32,9 @@ class BackupTextsImpl @Inject constructor(@ApplicationContext private val contex
             BackupText.NO_PLAYLIST -> R.string.backup_no_playlist
             BackupText.CHANNELS_EDITOR -> R.string.backup_channels_editor
             BackupText.CHANNELS_EDITOR_VALUE -> R.string.backup_channels_editor_value
+            BackupText.CHANNELS_PHONE_EDITOR -> R.string.backup_channels_phone_editor
+            BackupText.CHANNELS_PHONE_EDITOR_VALUE -> R.string.backup_channels_phone_editor_value
+            BackupText.CHANNELS_PHONE_EDITOR_VALUE_LIVE -> R.string.backup_channels_phone_editor_value_live
             BackupText.GROUPS_TITLE -> R.string.backup_groups_title
             BackupText.GROUPS_SHOW_ALL -> R.string.backup_groups_show_all
             BackupText.GROUP_VALUE -> R.string.backup_group_value

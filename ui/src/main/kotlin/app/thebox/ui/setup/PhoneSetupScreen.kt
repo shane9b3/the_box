@@ -169,6 +169,7 @@ private fun titleOf(p: PhonePurpose): Int = when (p) {
     PhonePurpose.BACKUP_DOWNLOAD -> R.string.backup_phone_title_backup
     PhonePurpose.LOGS_DOWNLOAD -> R.string.backup_phone_title_logs
     PhonePurpose.NETWORK_FOLDER -> R.string.storage_phone_title // WP-S6, docs/design/m6-storage-locations.md §7.4
+    PhonePurpose.CHANNEL_EDITOR -> R.string.phone_editor_title // phone editor commit 0, docs/design/m6-phone-editor.md §8.4
 }
 
 private fun failureOf(f: LanFailure): Int = when (f) {

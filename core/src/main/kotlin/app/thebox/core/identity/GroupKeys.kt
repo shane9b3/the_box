@@ -12,6 +12,33 @@ object GroupKeys {
     const val UNGROUPED = "g:"
     const val XTREAM_NONE = "xcat:none"
 
+    /**
+     * (Phone editor commit 0, docs/design/m6-phone-editor.md §3.1) A user-made group (`channel_group.custom = 1`):
+     * `u:` + 16 lower-case RFC 4648 base32 characters. Provider keys are only `xcat:` / `g:`, so it never collides.
+     */
+    const val CUSTOM_PREFIX = "u:"
+
+    fun isCustom(key: String): Boolean = key.startsWith(CUSTOM_PREFIX)
+
+    /** A new custom key from 10 bytes of [random] (80 bits). */
+    fun newCustom(random: (ByteArray) -> Unit): String {
+        val b = ByteArray(10)
+        random(b)
+        val alphabet = "abcdefghijklmnopqrstuvwxyz234567"
+        val sb = StringBuilder(CUSTOM_PREFIX.length + 16).append(CUSTOM_PREFIX)
+        var buffer = 0
+        var bits = 0
+        for (byte in b) {
+            buffer = (buffer shl 8) or (byte.toInt() and 0xff)
+            bits += 8
+            while (bits >= 5) {
+                sb.append(alphabet[(buffer shr (bits - 5)) and 31])
+                bits -= 5
+            }
+        }
+        return sb.toString()
+    }
+
     fun groupKey(channel: ParsedChannel, playlistType: PlaylistType): String =
         if (playlistType == PlaylistType.XTREAM) xtream(channel.xtreamCategoryId) else m3u(channel.groupTitle)
 

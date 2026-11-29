@@ -31,6 +31,24 @@ object EditorMoves {
     /** [index] moved by [delta] and clamped to the block's range in a list of [count] rows (block of [size]). */
     fun step(index: Int, delta: Int, count: Int, size: Int): Int = (index + delta).coerceIn(0, maxOf(0, count - size))
 
+    /**
+     * (Phone editor commit 0, docs/design/m6-phone-editor.md §3.3) The insertion index into [rest] (the list without the
+     * block) for an anchor write: right after [afterKey] when it is in [rest]; else right before [beforeKey] when that is
+     * (review N2: an absent after-anchor falls back to the before-anchor); both null = the end. Null when anchors were
+     * named but none is in [rest].
+     */
+    fun anchorIndex(rest: List<String>, afterKey: String?, beforeKey: String?): Int? {
+        if (afterKey != null) {
+            val i = rest.indexOf(afterKey)
+            if (i >= 0) return i + 1
+        }
+        if (beforeKey != null) {
+            val i = rest.indexOf(beforeKey)
+            if (i >= 0) return i
+        }
+        return if (afterKey == null && beforeKey == null) rest.size else null
+    }
+
     /** The final order: [keys] with [block] removed and inserted (in its order) at [toIndex] (clamped). */
     fun splice(keys: List<String>, block: List<String>, toIndex: Int): List<String> {
         val inBlock = block.toHashSet()

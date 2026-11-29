@@ -40,7 +40,11 @@ sealed interface PhoneSubmission {
  * computer); the page sends it back unchanged unless the viewer edits it. [name] (additive) is the computer's name or the
  * location's label, for display only: it is never sent back as the host.
  */
-data class PhoneContext(val host: String?, val share: String?, val shares: List<String>, val name: String? = null)
+data class PhoneContext(
+    val host: String?, val share: String?, val shares: List<String>, val name: String? = null,
+    /** (Phone editor commit 0, docs/design/m6-phone-editor.md §5.6) CHANNEL_EDITOR: the playlist the page opens on. */
+    val playlistId: Long? = null,
+)
 
 /** (Storage locations commit 0, §7.4) `StoragePages` answers it for a browse token (WP-S4); null = nothing known. */
 fun interface PhoneContextProvider { fun context(browse: Long): PhoneContext? }
@@ -72,6 +76,15 @@ data class LanServerState(
      * pairing codes can come from a paired phone too, so [pairedFrom] no longer tells the two apart.
      */
     val signInsExhausted: Boolean = false,
+    // (Phone editor commit 0, docs/design/m6-phone-editor.md §5.6, §8.3; additive)
+    /** The purpose of the running (or last) session; null before any. */
+    val purpose: app.thebox.core.settings.PhonePurpose? = null,
+    /** CHANNEL_EDITOR: writes the phone made in this session. */
+    val phoneWrites: Int = 0,
+    /** CHANNEL_EDITOR: when the last phone write landed; null before any. */
+    val lastPhoneWriteAtMs: Long? = null,
+    /** The earliest deadline that ends the session (idle, activity idle, cap); null when unknown. */
+    val expiresAtMs: Long? = null,
 )
 enum class LanFailure { NO_LAN_ADDRESS, BIND_FAILED, TOO_MANY_WRONG_CODES, EXPIRED }
 
@@ -82,6 +95,13 @@ interface PhoneLink {
     /** (Storage locations commit 0, §7.4) [context] is shown on a NETWORK_FOLDER page; ignored for the other purposes. */
     fun start(purpose: app.thebox.core.settings.PhonePurpose, context: PhoneContext? = null)
     fun stop()
+
+    /**
+     * (Phone editor commit 0, docs/design/m6-phone-editor.md §5.6, review B5) [graceful] = the TV's "Stop phone editing":
+     * the phone may read why for EDITOR_STOP_GRACE_MS before the server goes (a stop that checks the session identity).
+     * Every other stop is immediate. The default stops at once.
+     */
+    fun stop(graceful: Boolean) = stop()
     /** Offers a file for one download (backup, logs) to the paired phone; removed after download or stop. */
     fun offerDownload(name: String, path: String, contentType: String)
     /** The TV's answer shown on the phone page ("Checking…", "Added 2,140 channels", or the failure card text). */

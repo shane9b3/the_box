@@ -48,6 +48,11 @@ sealed interface BackupRecord {
      * moves the ordinal with the link (decision 2026-11-11; restore-side keying by address is open, review L2).
      */
     @Serializable @SerialName("epg_source") data class EpgSource(val playlistUid: String?, val name: String, val origin: String, val ordinal: Int, val priority: Int, val enabled: Boolean, val shiftMin: Int, val assumeZone: String?, val secretRef: String?) : BackupRecord
+    /**
+     * (Phone editor commit 0, docs/design/m6-phone-editor.md §3.5) A custom group (`channel_group.custom = 1`, key
+     * `u:…`), exported before the group_pref records so a restore sees the group before its prefs and members.
+     */
+    @Serializable @SerialName("custom_group") data class CustomGroup(val playlistUid: String, val groupKey: String, val name: String, val sortIndex: Int) : BackupRecord
     @Serializable @SerialName("group_pref") data class GroupPref(val playlistUid: String, val kind: Int, val groupKey: String, val hidden: Boolean, val locked: Boolean?, val sortIndex: Int?, val customName: String?) : BackupRecord
     /** User columns of channel_prefs only (never playback_flags, fps_milli: M2 §2.10). */
     @Serializable @SerialName("channel_pref") data class ChannelPref(val playlistUid: String, val stableKey: String, val fields: Map<String, JsonElement>) : BackupRecord

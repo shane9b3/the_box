@@ -21,8 +21,15 @@ sealed interface SettingsRoute {
     /**
      * (Storage locations commit 0, docs/design/m6-storage-locations.md §7.4, §12.4) [browse] is the `StoragePages` browse
      * token of a NETWORK_FOLDER sign-in (null for every other purpose, and for "Add from your phone" before a session).
+     * (Phone editor commit 0, docs/design/m6-phone-editor.md §8.1) [playlistId]: CHANNEL_EDITOR only, the playlist the
+     * phone page opens on (the phone has its own picker); null for every other purpose.
      */
-    data class PhoneSetup(val firstRun: Boolean = false, val purpose: PhonePurpose = PhonePurpose.SETUP, val browse: Long? = null) : SettingsRoute
+    data class PhoneSetup(
+        val firstRun: Boolean = false,
+        val purpose: PhonePurpose = PhonePurpose.SETUP,
+        val browse: Long? = null,
+        val playlistId: Long? = null,
+    ) : SettingsRoute
     data class ImportProgress(val playlistId: Long, val firstRun: Boolean) : SettingsRoute
     data class GroupsReview(val playlistId: Long, val firstRun: Boolean) : SettingsRoute
     /**
@@ -70,8 +77,13 @@ sealed interface SettingsRoute {
 }
 
 enum class SourceKind { XTREAM, M3U }
-/** (Storage locations commit 0, §7.4) NETWORK_FOLDER: sign in to, or add, a network folder from the phone. Append-only. */
-enum class PhonePurpose { SETUP, RESTORE, BACKUP_DOWNLOAD, LOGS_DOWNLOAD, NETWORK_FOLDER }
+/**
+ * (Storage locations commit 0, §7.4) NETWORK_FOLDER: sign in to, or add, a network folder from the phone.
+ * (Phone editor commit 0, docs/design/m6-phone-editor.md) CHANNEL_EDITOR: edit a playlist's groups and channels on the
+ * phone; the paired session outlives the QR screen (U-S7 amended, docs/decisions/2026-11-29-phone-editor.md).
+ * Append-only.
+ */
+enum class PhonePurpose { SETUP, RESTORE, BACKUP_DOWNLOAD, LOGS_DOWNLOAD, NETWORK_FOLDER, CHANNEL_EDITOR }
 
 /** Stable row id, e.g. "playback.audio_output". Persisted nowhere; used for routes, tests and focus restore. */
 @JvmInline value class RowId(val key: String)

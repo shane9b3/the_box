@@ -36,6 +36,8 @@ data class EditorGroupRow(
     val channels: Int, val hiddenChannels: Int,
     val hidden: Boolean, val ruleHidden: Boolean, val locked: Boolean, val adult: Boolean, val notProtected: Boolean,
     val renamed: Boolean, val customOrder: Boolean,
+    /** (Phone editor commit 0, docs/design/m6-phone-editor.md §3.2) A user-made group (`channel_group.custom = 1`). */
+    val custom: Boolean = false,
 )
 
 data class EditorChannelRow(
@@ -166,6 +168,15 @@ sealed interface GroupTarget {
     data class AllOf(val showHidden: Boolean, val except: Set<String>) : GroupTarget
 }
 
+/** (Phone editor commit 0, docs/design/m6-phone-editor.md §3.4) Who asked for a write; PHONE applies the strict rules. */
+enum class WriteOrigin { TV, PHONE }
+
+/**
+ * (Phone editor commit 0, §3.3) A non-missing LIVE group of a playlist in the user's order, from one query (no counts).
+ * [hidden] = by the user or a rule; [lockedOut] = not listed under the access asked for.
+ */
+data class GroupFact(val groupKey: String, val name: String, val custom: Boolean, val hidden: Boolean, val lockedOut: Boolean)
+
 sealed interface EditorWrite {
     val playlistId: Long
     data class HideChannels(override val playlistId: Long, val target: ChannelTarget, val hidden: Boolean) : EditorWrite
@@ -184,9 +195,26 @@ sealed interface EditorWrite {
     data class Favorite(override val playlistId: Long, val target: ChannelTarget, val on: Boolean) : EditorWrite
     data class ResetChannels(override val playlistId: Long, val target: ChannelTarget) : EditorWrite
     data class ResetGroups(override val playlistId: Long, val target: GroupTarget) : EditorWrite
+
+    // (Phone editor commit 0, docs/design/m6-phone-editor.md §3.3, §3.4)
+    /** A custom group [groupKey] (`GroupKeys.newCustom`, made by the caller) named [name], right before [beforeKey] (null = first). */
+    data class CreateGroup(override val playlistId: Long, val groupKey: String, val name: String, val beforeKey: String? = null) : EditorWrite
+    /** Deletes custom groups; their members return to their provider groups. Non-custom keys are ignored. */
+    data class DeleteGroups(override val playlistId: Long, val keys: Set<String>) : EditorWrite
+    /**
+     * Anchor reorder inside [groupKey]: [block] (list order) goes right after [afterKey], else right before [beforeKey];
+     * both null = to the end (`EditorMoves.anchorIndex`). Named anchors that are not visible members → GONE.
+     */
+    data class PlaceChannels(override val playlistId: Long, val groupKey: String, val block: List<String>, val afterKey: String?, val beforeKey: String?) : EditorWrite
+    /** The same over every non-missing group (hidden and locked-out groups keep their slots). */
+    data class PlaceGroups(override val playlistId: Long, val block: List<String>, val afterKey: String?, val beforeKey: String?) : EditorWrite
 }
 sealed interface WriteResult {
-    data class Done(val changed: Int, val skippedByRule: Int = 0, val numberClash: String? = null) : WriteResult
+    /**
+     * (Phone editor commit 0, §3.4) [ruleHidden]: after CreateGroup / RenameGroup of a custom group, the pattern of the
+     * group-name hide rule that now hides it; null otherwise.
+     */
+    data class Done(val changed: Int, val skippedByRule: Int = 0, val numberClash: String? = null, val ruleHidden: String? = null) : WriteResult
     data class Failed(val reason: WriteFailure) : WriteResult
 }
 /** STORAGE: SQLite error or full disk. GONE: every target left the library (refresh). REFUSED: refusesLowering() said no. BUSY: SQLITE_BUSY after one retry. */

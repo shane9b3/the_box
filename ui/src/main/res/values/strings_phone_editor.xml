@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phone editor (commit 0, docs/design/m6-phone-editor.md §8.4). Reason + next step in every failure text. -->
+<resources>
+    <string name="phone_editor_title">Edit channels on your phone</string>
+    <string name="phone_editor_waiting">Waiting for your phone…</string>
+    <string name="phone_editor_waiting_hint">One phone at a time. You can keep watching while you edit.</string>
+    <string name="phone_editor_connected">Connected: %1$s</string>
+    <string name="phone_editor_live_body">Changes you make on the phone show on the TV straight away.</string>
+    <string name="phone_editor_keep_watching">Keep watching</string>
+    <string name="phone_editor_stop">Stop phone editing</string>
+    <string name="phone_editor_limits">Editing ends after 4 hours, or after 20 minutes without the phone.</string>
+    <string name="phone_editor_expired">Phone editing ended: the phone was away for 20 minutes, or 4 hours passed. Open Edit on your phone again and scan the new code.</string>
+    <string name="phone_editor_chip">Phone editing</string>
+    <string name="phone_editor_stopped">Phone editing stopped.</string>
+    <string name="editor_group_custom">Custom</string>
+</resources>

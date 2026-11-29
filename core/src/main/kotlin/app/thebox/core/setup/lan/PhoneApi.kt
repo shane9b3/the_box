@@ -46,6 +46,8 @@ class PhoneApi(
      * listed shares), shown on the phone. Never a credential. Ignored for every other purpose.
      */
     private val folderContext: PhoneContext? = null,
+    /** (Phone editor commit 0, docs/design/m6-phone-editor.md §6) The CHANNEL_EDITOR handler of `/api/ed/`; not routed yet (WP-A). */
+    @Suppress("unused") private val editor: app.thebox.core.phoneeditor.PhoneEditorHandler? = null,
 ) : LanHandler {
     private class Offer(val file: File, val contentType: String)
 

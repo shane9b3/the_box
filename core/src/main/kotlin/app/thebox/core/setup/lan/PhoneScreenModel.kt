@@ -8,9 +8,15 @@ data class PhoneScreenState(
     val large: Boolean = false,
     /** Focus on the "Type on the TV instead" row (only while it is shown). */
     val typeOnTvFocused: Boolean = false,
+    /** (Phone editor commit 0, docs/design/m6-phone-editor.md §8.2) Connected CHANNEL_EDITOR: 0 Keep watching, 1 Stop. */
+    val editorFocus: Int = 0,
 )
 
-enum class PhoneScreenEffect { TYPE_ON_TV, LEAVE }
+/**
+ * (Phone editor commit 0, §8.2, review B1) LEAVE_KEEP: BACK on a connected CHANNEL_EDITOR screen (the page pops, the
+ * session stays); KEEP_WATCHING: leave Settings to the guide (session stays); STOP_EDITOR: the graceful stop.
+ */
+enum class PhoneScreenEffect { TYPE_ON_TV, LEAVE, LEAVE_KEEP, KEEP_WATCHING, STOP_EDITOR }
 
 /**
  * Keys of the phone screen (§3.5.1 table), pure: OK toggles the large view (or, on the "Type on the TV instead" row,
@@ -18,7 +24,11 @@ enum class PhoneScreenEffect { TYPE_ON_TV, LEAVE }
  * returns. WP-A's machine hands the screen's actions here and runs the effect.
  */
 object PhoneScreenModel {
-    fun act(s: PhoneScreenState, action: BoxAction, typeOnTvShown: Boolean): Pair<PhoneScreenState, PhoneScreenEffect?> = when (action) {
+    /** [editorPaired] (commit 0, not used yet; WP-D): a CHANNEL_EDITOR session is paired. */
+    fun act(
+        s: PhoneScreenState, action: BoxAction, typeOnTvShown: Boolean,
+        @Suppress("UNUSED_PARAMETER") editorPaired: Boolean = false,
+    ): Pair<PhoneScreenState, PhoneScreenEffect?> = when (action) {
         BoxAction.SELECT -> if (s.typeOnTvFocused && typeOnTvShown) s to PhoneScreenEffect.TYPE_ON_TV else s.copy(large = !s.large) to null
         BoxAction.DOWN -> s.copy(typeOnTvFocused = typeOnTvShown) to null
         BoxAction.UP -> s.copy(typeOnTvFocused = false) to null

@@ -19,6 +19,9 @@
     <string name="backup_channels_hide_rules_value">Rules: %1$d · channels hidden: %2$d</string>
     <string name="backup_channels_editor">Channel editor</string>
     <string name="backup_channels_editor_value">Hide, sort and move channels</string>
+    <string name="backup_channels_phone_editor">Edit on your phone</string>
+    <string name="backup_channels_phone_editor_value">Scan a code, then edit on your phone</string>
+    <string name="backup_channels_phone_editor_value_live">Connected · %1$s</string>
     <string name="backup_no_playlist">No playlist yet. Add one in Playlists first.</string>
     <string name="backup_groups_title">Groups</string>
     <string name="backup_groups_show_all">Show all groups</string>

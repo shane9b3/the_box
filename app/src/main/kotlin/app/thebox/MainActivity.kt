@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
                     // (Sports Hub commit 0, §6.5) The clip layer's state: SPORTS + a clip → a FULL hole (WP-5).
                     sportsClip = sportsVm.clipUi.collectAsState(),
                     weather = { clock24 -> app.thebox.ui.weather.WeatherScreen(weatherVm, clock24, onBackFreeChanged = { free -> host.searchFieldIdle = free }) },
-                    settingsPhone = { purpose, browse -> app.thebox.ui.backup.PhoneSetupHost(phone, purpose, browse = browse) },
+                    settingsPhone = { route -> app.thebox.ui.backup.PhoneSetupHost(phone, route.purpose, browse = route.browse) },
                     settingsEditor = { route -> app.thebox.ui.editor.ChannelEditorHost(channelEditor, route) },
                     grid = { modifier -> GuideGridHost(host.machine, renderer, modifier) },
                 )
@@ -166,6 +166,9 @@ class MainActivity : ComponentActivity() {
                 }
                 // BACK: the session stopped; the machine pops the page as usual.
                 app.thebox.core.setup.lan.PhoneScreenEffect.LEAVE -> false
+                // (Phone editor commit 0, docs/design/m6-phone-editor.md §8.2) Not produced yet; WP-D wires them.
+                app.thebox.core.setup.lan.PhoneScreenEffect.LEAVE_KEEP -> false
+                app.thebox.core.setup.lan.PhoneScreenEffect.KEEP_WATCHING, app.thebox.core.setup.lan.PhoneScreenEffect.STOP_EDITOR -> true
                 null -> act.action != app.thebox.core.input.BoxAction.BACK
             }
         }

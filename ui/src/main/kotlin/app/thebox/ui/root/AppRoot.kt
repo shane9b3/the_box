@@ -234,7 +234,7 @@ fun AppRoot(
     /** (Weather page 2026-11-19) The Weather screen, hosted like [sports]. */
     weather: @Composable (clock24: Boolean) -> Unit = {},
     /** (M5 integration) WP-D's phone page for `SettingsRoute.PhoneSetup` (the activity owns its view model). */
-    settingsPhone: (@Composable (app.thebox.core.settings.PhonePurpose, Long?) -> Unit)? = null,
+    settingsPhone: (@Composable (app.thebox.core.settings.SettingsRoute.PhoneSetup) -> Unit)? = null,
     /** (M6, docs/design/m6-channel-editor.md §2.0) The channel editor page for `SettingsRoute.ChannelEditor`. */
     settingsEditor: (@Composable (app.thebox.core.settings.SettingsRoute.ChannelEditor) -> Unit)? = null,
     grid: @Composable (Modifier) -> Unit,

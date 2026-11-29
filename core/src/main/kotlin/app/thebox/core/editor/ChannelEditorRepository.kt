@@ -24,7 +24,22 @@ interface ChannelEditorRepository {
     suspend fun indexOf(ids: LongArray, playlistId: Long, stableKey: String): Int?
     suspend fun summarize(playlistId: Long, target: ChannelTarget, access: ParentalAccess): SelectionSummary
     suspend fun locate(playlistId: Long, list: EditorList, filter: EditorFilter, access: ParentalAccess, number: Int): Int?
-    suspend fun write(write: EditorWrite, access: ParentalAccess): WriteResult
+    /** A TV write ([WriteOrigin.TV]). */
+    suspend fun write(write: EditorWrite, access: ParentalAccess): WriteResult = write(write, access, WriteOrigin.TV)
+
+    /**
+     * (Phone editor commit 0, docs/design/m6-phone-editor.md §3.4) [WriteOrigin.PHONE] is strict: Lock*, Reset*,
+     * Favorite, SetNumber, Sort* and Reorder* are REFUSED; lowering is refused while [access] is locked (a PIN is set)
+     * whatever `refusesLowering()` says; channel Keys targets drop rows locked out under [access]; locked-out group keys
+     * are dropped from every group target, and a locked-out destination, anchor or Place group answers GONE.
+     */
+    suspend fun write(write: EditorWrite, access: ParentalAccess, origin: WriteOrigin): WriteResult
+
+    /**
+     * (Phone editor commit 0, §3.4) Every non-missing LIVE group of [playlistId] in the user's order;
+     * [GroupFact.lockedOut] under [access] (the `EditorQueries.accessOrdinal` convention). At most 5,000 rows.
+     */
+    suspend fun groupFacts(playlistId: Long, access: ParentalAccess): List<GroupFact>
     /**
      * Emits on changes of channel, channel_group, group_prefs, favourite, hide_rule, playlist, and of channel_prefs
      * filtered through the guide's prefs signature (§3.7), so watch-history writes never re-run a list query.

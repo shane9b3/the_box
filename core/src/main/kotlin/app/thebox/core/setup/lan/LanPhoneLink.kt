@@ -41,6 +41,11 @@ class LanPhoneLink(
     private val freeBytes: (File) -> Long = { it.usableSpace },
     /** WP-S6: how long a finished NETWORK_FOLDER session stays readable ([LanLimits.DONE_GRACE_MS]; shorter in tests). */
     private val doneGraceMs: Long = LanLimits.DONE_GRACE_MS,
+    /**
+     * (Phone editor commit 0, docs/design/m6-phone-editor.md §5.6) Builds the `/api/ed/` handler of a CHANNEL_EDITOR
+     * session; `:data` always wires one. Stored, not used yet (WP-A).
+     */
+    @Suppress("unused") private val editorFactory: app.thebox.core.phoneeditor.PhoneEditorFactory? = null,
 ) : PhoneLink {
     private val _state = MutableStateFlow(LanServerState(ServerPhase.CLOSED))
     override val state: StateFlow<LanServerState> = _state.asStateFlow()

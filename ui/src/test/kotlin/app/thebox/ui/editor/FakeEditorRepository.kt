@@ -121,6 +121,10 @@ class FakeEditorRepository : ChannelEditorRepository {
     override suspend fun locate(playlistId: Long, list: EditorList, filter: EditorFilter, access: ParentalAccess, number: Int): Int? =
         base(list).indexOfFirst { it.number == number }.takeIf { it >= 0 }
 
+    // (Phone editor commit 0) The PHONE origin and groupFacts are not modelled here.
+    override suspend fun write(write: EditorWrite, access: ParentalAccess, origin: app.thebox.core.editor.WriteOrigin): WriteResult = write(write, access)
+    override suspend fun groupFacts(playlistId: Long, access: ParentalAccess): List<app.thebox.core.editor.GroupFact> = emptyList()
+
     override suspend fun write(write: EditorWrite, access: ParentalAccess): WriteResult {
         writes += write
         throwOnNextWrite?.let { throwOnNextWrite = null; throw it }

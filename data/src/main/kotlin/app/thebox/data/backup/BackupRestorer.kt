@@ -397,6 +397,8 @@ internal class BackupRestorer(
                         }
                         rows++
                     }
+                    // (Phone editor commit 0) CustomGroup is restored by WP-B (docs/design/m6-phone-editor.md §3.5).
+                    is BackupRecord.CustomGroup -> Unit
                     is BackupRecord.Playlist, is BackupRecord.Settings, is BackupRecord.Secrets, is BackupRecord.End -> Unit
                 }
             }
