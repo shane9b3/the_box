@@ -84,4 +84,34 @@ class SettingsViewModelLifecycleTest {
         leaveParentalPage(link); r.advance(100)
         assertEquals(SettingsRoute.Section(app.thebox.core.settings.SectionId.NETWORK), r.machine.ui.value.route)
     }
+
+    /**
+     * Phone editor integration 2026-11-29: the phone paired while the QR screen covered Channels and groups; the section
+     * (cached by the machine) must show "Connected" when BACK returns to it, not the value it had before the QR screen.
+     */
+    @Test
+    fun aPageThatChangedWhileCoveredIsRebuiltWhenShownAgain() {
+        val section = SettingsRoute.Section(SectionId.CHANNELS)
+        var value = "Scan a code"
+        val changes = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        val src = object : app.thebox.core.settings.state.SettingsPageSource {
+            override fun handles(route: SettingsRoute) = route == section
+            override suspend fun page(route: SettingsRoute, ctx: PageContext) = app.thebox.core.settings.PageModel(
+                route, "Channels", rows = listOf(app.thebox.core.settings.SettingsRow(RowId("ch.phone"), value, kind = app.thebox.core.settings.RowKind.Info(emptyList()))), version = 1,
+            )
+            override val changes: kotlinx.coroutines.flow.Flow<Unit> get() = changes
+        }
+        val r = SettingsVmRig(firstDataMs = 0, extra = listOf(src))
+        val link = r.machine as app.thebox.core.settings.state.SettingsShellLink
+        r.machine.open(SettingsRoute.Root, fromFull = false)
+        r.advance(100)
+        link.push(section); r.advance(500)
+        assertEquals("Scan a code", r.machine.ui.value.page?.rows?.firstOrNull()?.label)
+        link.push(SettingsRoute.PhoneSetup(purpose = app.thebox.core.settings.PhonePurpose.CHANNEL_EDITOR)); r.advance(500)
+        value = "Connected · 10.0.2.16"
+        changes.tryEmit(Unit); r.advance(500)
+        link.pop(); r.advance(500)
+        assertEquals(section, r.machine.ui.value.page?.route)
+        assertEquals("Connected · 10.0.2.16", r.machine.ui.value.page?.rows?.firstOrNull()?.label)
+    }
 }

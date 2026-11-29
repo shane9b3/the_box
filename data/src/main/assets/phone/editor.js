@@ -246,6 +246,13 @@
     return u + k;
   }
 
+  /** Drops every pooled row node: a new list must not leave the old one's nodes drawn under or after it. */
+  function resetNodes() {
+    Object.keys(byIndex).forEach(function (k) { if (byIndex[k].parentNode) byIndex[k].parentNode.removeChild(byIndex[k]); });
+    free.forEach(function (n) { if (n.parentNode) n.parentNode.removeChild(n); });
+    byIndex = {}; free = [];
+  }
+
   function skeletonView() {
     var v = C.newView(PS);
     v.count = Math.ceil(Math.max(list.clientHeight, 400) / ROW_H) + 1;
@@ -265,7 +272,7 @@
       S.opening = true;
       S.snap = null;
       S.view = skeletonView();
-      byIndex = {}; free = [];
+      resetNodes();
       list.scrollTop = 0;
       renderChrome();
       scheduleRender();
@@ -286,8 +293,8 @@
         timers.retry = setTimeout(function () { openList(soft, keepKey, keepOffset); }, 700);
         return;
       }
+      S.wdBase = C.openBase(b.wd, S.wdBase, lane.sent(), S.drops >= 2);
       S.drops = 0;
-      if (S.wdBase === null && typeof b.wd === 'number') S.wdBase = b.wd - lane.sent();
       banner('');
       S.netFails = 0;
       setDot('ok');
@@ -304,7 +311,7 @@
       S.lockedOut = b.lockedOut || 0;
       S.listLocked = !!b.listLocked;
       S.seenVersion = typeof b.version === 'number' ? b.version : S.version;
-      byIndex = {}; free = [];
+      resetNodes();
       var top = 0;
       if (soft) {
         top = typeof b.keepIndex === 'number' && b.keepIndex >= 0 ? b.keepIndex * ROW_H + (keepOffset || 0) : list.scrollTop;
@@ -716,6 +723,7 @@
   $('s-hide').addEventListener('click', function () { bulkHide(true); });
   $('s-show').addEventListener('click', function () { bulkHide(false); });
   $('s-move').addEventListener('click', function () {
+    if (nothingSelected()) return;
     var target = snapshotTarget();
     openMoveSheet(function (destKey, destName) { moveTarget(target, destKey, destName); exitSelect(); renderChrome(); });
   });
@@ -725,7 +733,15 @@
     return { fields: C.selTarget(S.sel, { g: S.groupKey, f: S.filter }), patch: C.selPatchTarget(S.sel) };
   }
 
+  /** Integration 2026-11-29: an empty explicit selection is never sent (the TV answers 400 to `keys: []`). */
+  function nothingSelected() {
+    if (C.selCount(S.sel, S.view.count) > 0) return false;
+    toast('Tick at least one channel first.');
+    return true;
+  }
+
   function bulkHide(hidden) {
+    if (nothingSelected()) return;
     var t = snapshotTarget();
     var drop = (hidden && S.filter === 'shown') || (!hidden && S.filter === 'hidden');
     var fields = Object.assign({}, t.fields, { hidden: hidden });

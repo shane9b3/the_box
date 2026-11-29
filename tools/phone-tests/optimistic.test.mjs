@@ -118,6 +118,32 @@ test('a stale reopen (wd < sent) is dropped, then accepted after two drops', () 
   assert.equal(core.staleOpen(5, null, 3, 0), false);
 });
 
+test('a write the server never counted does not make every later reopen drop twice (integration 2026-11-29)', () => {
+  // The page sent 1 write; both tries failed on the network, so the server's wd never moved (stays 7).
+  let base = core.openBase(7, null, 0, false);           // first open: base 7
+  assert.equal(base, 7);
+  const sent = 1;
+  let drops = 0;
+  while (core.staleOpen(7, base, sent, drops)) drops++;  // dropped twice, then accepted
+  assert.equal(drops, 2);
+  base = core.openBase(7, base, sent, drops >= 2);       // forced accept re-bases
+  assert.equal(core.staleOpen(7, base, sent, 0), false); // the next reopen is taken at once
+  assert.equal(core.staleOpen(8, base, sent + 1, 0), false);
+  assert.equal(core.staleOpen(7, base, sent + 1, 0), true); // a genuinely newer write still guards
+  assert.equal(core.openBase(9, 7, 2, false), 7);        // normal accept keeps the base
+  assert.equal(core.openBase(undefined, 7, 2, true), 7);
+});
+
+test('a 404 no_playlist write did not land and is not counted', async () => {
+  assert.equal(core.classify(404, { error: 'no_playlist' }).kind, 'rejected');
+  assert.equal(core.notProcessed(404, 'no_playlist'), true);
+  const h = harness([{ status: 404, body: { error: 'no_playlist' } }]);
+  h.hide(['k1']);
+  await h.tick(); await h.tick();
+  assert.equal(h.lane.sent(), 0);
+  assert.deepEqual(hiddenKeys(h), []);
+});
+
 test('rejected before processing does not count towards the stale check', async () => {
   const h = harness([{ status: 429, body: { error: 'too_fast' } }]);
   h.hide(['k1']);

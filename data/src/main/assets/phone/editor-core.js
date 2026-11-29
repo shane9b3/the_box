@@ -338,15 +338,17 @@
     if (status === 410 || status === 401) return { kind: 'ended', code: code || 'ended' };
     if (status === 403) return { kind: 'rejected', code: 'forbidden' };
     if (status === 503 && code === 'not_ready') return { kind: 'rejected', code: 'not_ready' };
-    if (status === 400 || status === 409 || status === 413 || status === 429) {
-      return { kind: 'rejected', code: code || (status === 413 ? 'bad_request' : status === 429 ? 'too_fast' : 'bad_request') };
+    // 404 (`no_playlist`) and 405 are answered before the write is queued: it did not land.
+    if (status === 400 || status === 404 || status === 405 || status === 409 || status === 413 || status === 429) {
+      return { kind: 'rejected', code: code || (status === 429 ? 'too_fast' : 'bad_request') };
     }
     return { kind: 'unknown', code: code || 'slow' };   // 503 slow, 5xx, network error, timeout: it may still land
   }
 
   /** The server did not count these in its processed-write counter. */
   function notProcessed(status, code) {
-    return status === 400 || status === 413 || status === 429 || code === 'playlist_changed' || code === 'not_ready';
+    return status === 400 || status === 404 || status === 405 || status === 413 || status === 429 ||
+      code === 'playlist_changed' || code === 'not_ready';
   }
 
   var TEXT = {
@@ -521,6 +523,17 @@
     return drops < 2 && (wd - wdBase) < sent;
   }
 
+  /**
+   * The wd base after an accepted open: the first answer sets it; an answer accepted only because two were dropped
+   * ([forced]) re-bases it, so a write the server never counted (a resend that never reached it) stops every later
+   * reopen from being dropped twice first.
+   */
+  function openBase(wd, wdBase, sent, forced) {
+    if (typeof wd !== 'number') return wdBase;
+    if (wdBase === null || forced) return wd - sent;
+    return wdBase;
+  }
+
   // ---- selection (7.5) --------------------------------------------------------------------------------------------
   // sel = {on, mode:'keys'|'all', keys:Set, except:Set}
 
@@ -585,7 +598,7 @@
     findKey: findKey, patchRows: patchRows, removeKeys: removeKeys, moveRow: moveRow, insertRow: insertRow,
     applyHide: applyHide, applyRename: applyRename, applyMove: applyMove, applyPlace: applyPlace, eachRow: eachRow,
     newRid: newRid, classify: classify, notProcessed: notProcessed, errorText: errorText, text: text,
-    createLane: createLane, reopenGate: reopenGate, staleOpen: staleOpen,
+    createLane: createLane, reopenGate: reopenGate, staleOpen: staleOpen, openBase: openBase,
     newSel: newSel, selToggle: selToggle, selChecked: selChecked, selCount: selCount, selectAllInGroup: selectAllInGroup,
     selTarget: selTarget, selPatchTarget: selPatchTarget,
     plural: plural, groupSub: groupSub, dupName: dupName

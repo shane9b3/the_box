@@ -157,16 +157,19 @@ async function api(req, res, url, body) {
   if (p === '/api/ed/groups/rows') {
     const s = snaps.find((x) => x.id === q.get('snap'));
     if (!s || s.kind !== 'groups' || s.pid !== pl.id) return err(res, 'snapshot_gone');
-    const from = Number(q.get('from')), n = Math.min(60, Number(q.get('n')) || 60);
+    const from = Number(q.get('from')), n = q.has('n') ? Number(q.get('n')) : 60;
+    if (!(n >= 1 && n <= 60) || !(from >= 0)) return err(res, 'bad_request');   // the TV answers 400 above the cap
     return json(res, 200, { snap: s.id, from, stale: s.version !== version, rows: s.keys.slice(from, from + n).map((k, j) => { const g = groupOf(pl, k); return g ? gRow(pl, g, from + j) : null; }) });
   }
   if (p === '/api/ed/groups/names') {
-    const from = Number(q.get('from')) || 0, n = Math.min(500, Number(q.get('n')) || 500);
+    const from = Number(q.get('from')) || 0, n = q.has('n') ? Number(q.get('n')) : 500;
+    if (!(n >= 1 && n <= 500)) return err(res, 'bad_request');
     const vis = visibleGroups(pl);
     return json(res, 200, { count: vis.length, rows: vis.slice(from, from + n).map((g) => ({ k: g.k, n: g.n, cu: g.cu, h: g.h })) });
   }
   if (p === '/api/ed/channels/open') {
-    const list = q.get('list'), g = q.get('g'), f = q.get('f') || 'all', qq = (q.get('q') || '').slice(0, 100);
+    const list = q.get('list'), g = q.get('g'), f = q.get('f') || 'all', qq = (q.get('q') || '').trim();
+    if (list === 'find' && (!qq || qq.length > 100)) return err(res, 'bad_request');
     if (!['all', 'group', 'find'].includes(list)) return err(res, 'bad_request');
     if (list === 'group' && (!groupOf(pl, g))) return err(res, 'gone');
     const listLocked = list === 'group' && lockedOut(groupOf(pl, g));
@@ -182,7 +185,8 @@ async function api(req, res, url, body) {
   if (p === '/api/ed/channels/rows') {
     const s = snaps.find((x) => x.id === q.get('snap'));
     if (!s || s.kind !== 'channels' || s.pid !== pl.id) return err(res, 'snapshot_gone');
-    const from = Number(q.get('from')), n = Math.min(100, Number(q.get('n')) || 100);
+    const from = Number(q.get('from')), n = q.has('n') ? Number(q.get('n')) : 100;
+    if (!(n >= 1 && n <= 100) || !(from >= 0)) return err(res, 'bad_request');
     return json(res, 200, { snap: s.id, from, stale: s.version !== version, rows: s.ids.slice(from, from + n).map((i) => (pl.ch[i] ? cRow(pl, pl.ch[i]) : null)) });
   }
   if (p === '/api/ed/write') return write(req, res, body);
@@ -347,7 +351,8 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (FILES[p] && req.method === 'GET') {
-    const f = path.join(assets, FILES[p]);
+    // As PhoneApi: /app is the editor page only for CHANNEL_EDITOR, app.html for every other purpose.
+    const f = path.join(assets, p === '/app' && purpose !== 'CHANNEL_EDITOR' ? 'app.html' : FILES[p]);
     const buf = fs.readFileSync(f);
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(f).slice(1)], 'Content-Length': buf.length, 'Cache-Control': 'no-store', 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' });
     res.end(buf); return;

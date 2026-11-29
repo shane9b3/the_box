@@ -64,6 +64,9 @@ class SettingsViewModel internal constructor(
     ) : this(factory, sources, store, applier, texts, keyRouter, dnsNotices, navigator, adapters, null, Dispatchers.Main.immediate, Dispatchers.Default, System::currentTimeMillis)
 
     private val scope: CoroutineScope = scope ?: viewModelScope
+    /** Open routes under the shown page whose source reported a change; rebuilt when shown again (main thread only). */
+    private val staleBehind = HashSet<app.thebox.core.settings.SettingsRoute>()
+    private var lastShown: app.thebox.core.settings.SettingsRoute? = null
     private var machineRef: SettingsMachine? = null
     /** (M5 integration) The pages of WP-B…WP-E hosted through adapters (`SettingsPageAdapters`), after WP-A's set. */
     private val built = adapters?.create(this.scope, main, work) { machineRef as? SettingsShellLink }
@@ -105,7 +108,16 @@ class SettingsViewModel internal constructor(
                 // U-S2: a displayed route that re-enters the open set (the cursor came back to a section the machine shows
                 // from its cache) is rebuilt, which reopens its source; otherwise the page stays frozen at its old data.
                 val displayed = u.page?.route
-                if (displayed != null && displayed !in live && displayed in now && closedHere.remove(displayed)) effects.loadPage(displayed)
+                staleBehind.retainAll(now)
+                if (displayed != null && displayed !in live && displayed in now && closedHere.remove(displayed)) {
+                    staleBehind.remove(displayed)
+                    effects.loadPage(displayed)
+                } else if (displayed != null && displayed != lastShown && staleBehind.remove(displayed)) {
+                    // (Phone editor integration) A page whose data changed while a page above it was shown (the section
+                    // under the phone QR screen while the phone paired) is cached by the machine: rebuild it on return.
+                    effects.loadPage(displayed)
+                }
+                lastShown = displayed
                 live = now
             }
         }
@@ -121,6 +133,8 @@ class SettingsViewModel internal constructor(
                 }
                 last = nowMs()
                 effects.rebuildDisplayed()
+                val u = machine.ui.value
+                staleBehind += (u.stack + u.route).filter { it != u.page?.route }
             }
         }
         s.launch(main) { merge(*ordered.map { it.notices }.toTypedArray()).collect { machine.dispatch(SettingsEvent.Notice(it)) } }

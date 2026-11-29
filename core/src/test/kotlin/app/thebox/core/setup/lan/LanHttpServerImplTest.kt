@@ -548,6 +548,15 @@ class LanHttpServerImplTest {
         assertNull(link.state.value.qrUrl)
     }
 
+    /** Phone editor integration: the editor answers 429 (`too_fast`, `queue_full`); its status line needs a reason. */
+    @Test
+    fun everyStatusTheEditorSendsHasAReasonPhrase() {
+        for (status in listOf(200, 400, 401, 403, 404, 405, 409, 410, 413, 421, 429, 503)) {
+            assertNotNull(LanHttpServerImpl.REASONS[status], "reason for $status")
+        }
+        assertEquals("Too Many Requests", LanHttpServerImpl.REASONS[429])
+    }
+
     private companion object {
         const val PAIR_MAX = LanLimits.PAIR_MAX_WRONG
     }

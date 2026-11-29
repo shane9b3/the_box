@@ -232,11 +232,11 @@ class LanHttpServerImpl(
     companion object {
         private const val TAG = "LanHttpServer"
 
-        private val REASONS = mapOf(
+        internal val REASONS = mapOf(
             200 to "OK", 202 to "Accepted", 204 to "No Content", 303 to "See Other", 400 to "Bad Request",
             401 to "Unauthorized", 403 to "Forbidden", 404 to "Not Found", 405 to "Method Not Allowed",
             408 to "Request Timeout", 409 to "Conflict", 410 to "Gone", 411 to "Length Required", 413 to "Content Too Large",
-            421 to "Misdirected Request", 431 to "Request Header Fields Too Large", 500 to "Internal Server Error",
+            421 to "Misdirected Request", 429 to "Too Many Requests", 431 to "Request Header Fields Too Large", 500 to "Internal Server Error",
             503 to "Service Unavailable", 505 to "HTTP Version Not Supported", 507 to "Insufficient Storage",
         )
 
