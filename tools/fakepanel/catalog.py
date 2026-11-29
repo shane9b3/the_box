@@ -409,6 +409,8 @@ def maybe_gzip(data, on):
 # ---------------------------------------------------------------- synthetic mode (--synthetic N)
 
 SYN_GROUP = 50
+# Largest --synthetic N (phone editor, docs/design/m6-phone-editor.md §10.4: 50,000-channel device runs; 1,200 groups at 60,000).
+SYN_MAX = 60000
 SYN_CAT_BASE = 1000  # category ids 1000+g never collide with VOD/series (10, 11, 20, 21)
 SYN_THEMES = ["News", "Sports", "Movies", "Kids", "Music", "Docs", "Nature", "Cinema"]
 SYN_PREFIX = {3: "UK: ", 5: "[DE] ", 7: "FR | "}  # by id % 10 -> 30 % of channels

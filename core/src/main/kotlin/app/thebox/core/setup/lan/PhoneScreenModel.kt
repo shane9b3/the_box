@@ -24,16 +24,31 @@ enum class PhoneScreenEffect { TYPE_ON_TV, LEAVE, LEAVE_KEEP, KEEP_WATCHING, STO
  * returns. WP-A's machine hands the screen's actions here and runs the effect.
  */
 object PhoneScreenModel {
-    /** [editorPaired] (commit 0, not used yet; WP-D): a CHANNEL_EDITOR session is paired. */
+    /**
+     * [editorPaired] (docs/design/m6-phone-editor.md §8.2, review B1): a CHANNEL_EDITOR session is paired. The screen then
+     * shows two buttons: BACK leaves the page and keeps the session ([PhoneScreenEffect.LEAVE_KEEP]); UP/DOWN move
+     * between Keep watching (0) and Stop (1); OK runs the focused one. The large view and the type-on-TV row are inert.
+     */
     fun act(
         s: PhoneScreenState, action: BoxAction, typeOnTvShown: Boolean,
-        @Suppress("UNUSED_PARAMETER") editorPaired: Boolean = false,
-    ): Pair<PhoneScreenState, PhoneScreenEffect?> = when (action) {
-        BoxAction.SELECT -> if (s.typeOnTvFocused && typeOnTvShown) s to PhoneScreenEffect.TYPE_ON_TV else s.copy(large = !s.large) to null
-        BoxAction.DOWN -> s.copy(typeOnTvFocused = typeOnTvShown) to null
-        BoxAction.UP -> s.copy(typeOnTvFocused = false) to null
-        BoxAction.BACK -> s to PhoneScreenEffect.LEAVE
-        else -> s to null
+        editorPaired: Boolean = false,
+    ): Pair<PhoneScreenState, PhoneScreenEffect?> {
+        if (editorPaired) {
+            return when (action) {
+                BoxAction.SELECT -> s to if (s.editorFocus == 1) PhoneScreenEffect.STOP_EDITOR else PhoneScreenEffect.KEEP_WATCHING
+                BoxAction.DOWN -> s.copy(editorFocus = 1, typeOnTvFocused = false) to null
+                BoxAction.UP -> s.copy(editorFocus = 0) to null
+                BoxAction.BACK -> s to PhoneScreenEffect.LEAVE_KEEP
+                else -> s to null
+            }
+        }
+        return when (action) {
+            BoxAction.SELECT -> if (s.typeOnTvFocused && typeOnTvShown) s to PhoneScreenEffect.TYPE_ON_TV else s.copy(large = !s.large) to null
+            BoxAction.DOWN -> s.copy(typeOnTvFocused = typeOnTvShown) to null
+            BoxAction.UP -> s.copy(typeOnTvFocused = false) to null
+            BoxAction.BACK -> s to PhoneScreenEffect.LEAVE
+            else -> s to null
+        }
     }
 
     /** The amber isolation hint replaces the footer after [LanLimits.NO_REQUEST_HINT_MS] with no request at all. */

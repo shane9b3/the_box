@@ -30,6 +30,10 @@ class MigrationCheck @Inject constructor(@ApplicationContext private val context
         val prefsCustomName: String? = null,
         /** M6: `channel_prefs` rows with a non-NULL `custom_group_key` after the migration (0 expected). */
         val prefsWithMove: Int = 0,
+        /** M6 phone editor (v7, docs/design/m6-phone-editor.md §3.1): the seeded v3 `channel_group` rows after the migration. */
+        val groups: Int = 0,
+        /** M6 phone editor: groups with `custom != 0` (0 expected: every existing group stays a provider group). */
+        val groupsCustom: Int = -1,
     )
 
     suspend fun run(v3Statements: List<String>, name: String = "library-m5-migration-test.db"): Result = withContext(io) {
@@ -47,6 +51,8 @@ class MigrationCheck @Inject constructor(@ApplicationContext private val context
                         "VALUES (1, 'xc:$i', 'XTREAM', 0, 'Ch $i', 'ch $i', $i, 'u$i', $i, 1, 1)",
                 )
             }
+            // M6 phone editor (v7): a provider group travels through 3 → … → 7 and arrives with custom = 0.
+            c.execSQL("INSERT INTO channel_group (playlist_id, kind, group_key, name, sort_index) VALUES (1, 0, 'xcat:1', 'News', 0)")
             // M6 (docs/design/m6-channel-editor.md §3.6): a user prefs row travels through 3 → 4 → 5.
             c.execSQL("INSERT INTO channel_prefs (playlist_id, stable_key, hidden, custom_name, custom_sort_index, watch_count, updated_at) VALUES (1, 'xc:2', 1, 'Mine', 0, 3, 1)")
         }
@@ -64,6 +70,8 @@ class MigrationCheck @Inject constructor(@ApplicationContext private val context
                 ruleHiddenNonZero = c.long("SELECT COUNT(*) FROM channel WHERE rule_hidden != 0").toInt(),
                 prefsCustomName = c.strings("SELECT custom_name FROM channel_prefs WHERE playlist_id = 1 AND stable_key = 'xc:2'").firstOrNull(),
                 prefsWithMove = c.long("SELECT COUNT(*) FROM channel_prefs WHERE custom_group_key IS NOT NULL").toInt(),
+                groups = c.long("SELECT COUNT(*) FROM channel_group").toInt(),
+                groupsCustom = c.long("SELECT COUNT(*) FROM channel_group WHERE custom != 0").toInt(),
             )
         }
         context.deleteDatabase(name)

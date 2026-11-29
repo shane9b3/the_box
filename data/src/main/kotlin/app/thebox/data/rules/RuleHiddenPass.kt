@@ -111,6 +111,37 @@ object RuleHiddenPass {
         }
     }
 
+    /**
+     * (docs/design/m6-phone-editor.md §3.4, review S14) The pattern of the first enabled group-name rule of [playlistId]
+     * (by id, the pass's order) that matches [name], or null. The group half of [run] for one name, so a custom group
+     * that a rule hides is flagged inside the editor's write instead of at the next refresh. Same bounded matcher: a rule
+     * that does not compile or overruns [budgetMs] counts as no match here (the next [run] switches it off).
+     */
+    suspend fun groupRule(
+        conn: PooledConnection,
+        playlistId: Long,
+        name: String,
+        budgetMs: Long = RULE_REGEX_BUDGET_MS,
+        nanoTime: () -> Long = System::nanoTime,
+    ): String? {
+        val rules = ArrayList<Pair<Long, Pair<String, Boolean>>>()
+        conn.usePrepared("SELECT id, pattern, is_regex FROM hide_rule WHERE playlist_id = ? AND enabled = 1 AND target = ? ORDER BY id") { st ->
+            st.bindLong(1, playlistId)
+            st.bindLong(2, RuleTarget.GROUP_NAME.ordinal.toLong())
+            while (st.step()) rules += st.getLong(0) to (st.getText(1) to (st.getLong(2) != 0L))
+        }
+        for ((id, rule) in rules) {
+            val m = (RuleMatcher.compile(id, RuleDraft(RuleTarget.GROUP_NAME, rule.first, rule.second)) as? RuleMatcher.Result.Ok)?.matcher ?: continue
+            val hit = try {
+                m.matches(name, nanoTime() + budgetMs * 1_000_000, nanoTime)
+            } catch (e: RegexBudgetExceeded) {
+                false
+            }
+            if (hit) return rule.first
+        }
+        return null
+    }
+
     /** `playlist.hide_empty_events` (§5.5). */
     suspend fun hidesEmptyEvents(conn: PooledConnection, playlistId: Long): Boolean =
         conn.queryLong("SELECT COALESCE((SELECT hide_empty_events FROM playlist WHERE id = ?), 0)") { bindLong(1, playlistId) } != 0L

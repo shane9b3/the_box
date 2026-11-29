@@ -1,6 +1,8 @@
 package app.thebox.data.setup
 
 import android.content.Context
+import app.thebox.core.phoneeditor.PhoneEditorEnvironment
+import app.thebox.core.phoneeditor.PhoneEditorApi
 import app.thebox.core.settings.PhonePurpose
 import app.thebox.core.setup.lan.LanAddressFinder
 import app.thebox.core.setup.lan.LanPhoneLink
@@ -29,6 +31,10 @@ import javax.inject.Singleton
  * `data/src/main/assets/phone/`, uploads spooled to `cacheDir/phone/` (deleted on stop). Socket work runs on the
  * server's own threads (`box-lan`, never main). A consumer of `BackupUploaded`/`M3uFileUploaded` must move the file
  * out of `cacheDir/phone/` before it calls [stop].
+ *
+ * (docs/design/m6-phone-editor.md §5.1, §5.6) A CHANNEL_EDITOR session gets its `/api/ed/` handler from
+ * [editorFactory] over [PhoneEditorEnvironmentImpl]; [stop] with `graceful = true` (the TV's "Stop phone editing") is
+ * passed through on the same serial lane.
  */
 @Singleton
 class PhoneLinkImpl @Inject constructor(
@@ -37,6 +43,7 @@ class PhoneLinkImpl @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
     @IoDispatcher io: CoroutineDispatcher,
     clock: WallClock,
+    editorEnv: PhoneEditorEnvironment,
 ) : PhoneLink {
     private val lane = io.limitedParallelism(1)
     private val assetCache = ConcurrentHashMap<String, ByteArray>()
@@ -49,6 +56,9 @@ class PhoneLinkImpl @Inject constructor(
         scope = scope,
         // The session's idle/absolute lifetime runs on the debug harness's offset clock (DebugOverrides, §6.5; 0 in release).
         clock = { clock.now() + app.thebox.core.diag.DebugOverrides.clockOffsetMs },
+        // (docs/design/m6-phone-editor.md §5.1) WP-A's `/api/ed/` handler; reads and the write lane run on [io], and its
+        // rate limits and timeouts use the same offset clock as the session.
+        editorFactory = PhoneEditorApi.factory(editorEnv, io) { clock.now() + app.thebox.core.diag.DebugOverrides.clockOffsetMs },
     )
 
     /** Fixed port for the debug route `thebox-debug://phone?port=N` (WP-E); null = 47100 with the random fallback. */
@@ -66,6 +76,9 @@ class PhoneLinkImpl @Inject constructor(
     }
     override fun stop() {
         scope.launch(lane) { link.stop() }
+    }
+    override fun stop(graceful: Boolean) {
+        scope.launch(lane) { link.stop(graceful) }
     }
     override fun offerDownload(name: String, path: String, contentType: String) = link.offerDownload(name, path, contentType)
     override fun reportStatus(text: String, done: Boolean) = link.reportStatus(text, done)

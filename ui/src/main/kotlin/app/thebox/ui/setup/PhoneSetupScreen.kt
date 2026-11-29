@@ -43,6 +43,11 @@ const val PHONE_CODE_TAG = "phone_code"
 const val PHONE_PLAIN_HTTP_TAG = "phone_plain_http"
 /** U-N1 (closure fix pass): the failed phone sign-in line of a NETWORK_FOLDER page. */
 const val PHONE_SIGN_IN_FAILED_TAG = "phone_sign_in_failed"
+/** (Phone editor §2.1, §8.2) The connected CHANNEL_EDITOR screen's buttons, hint and limits line. */
+const val PHONE_EDITOR_KEEP_TAG = "phone_editor_keep"
+const val PHONE_EDITOR_STOP_TAG = "phone_editor_stop"
+const val PHONE_EDITOR_HINT_TAG = "phone_editor_hint"
+const val PHONE_EDITOR_LIMITS_TAG = "phone_editor_limits"
 
 /** Everything the phone screen draws (docs/design/m5-setup-settings.md §3.5.1). */
 data class PhoneSetupUi(
@@ -79,9 +84,16 @@ fun PhoneSetupScreen(ui: PhoneSetupUi, modifier: Modifier = Modifier) {
             )
         }
         val failure = s.failure
+        val editor = ui.purpose == PhonePurpose.CHANNEL_EDITOR
+        val editorPaired = editor && (s.phase == ServerPhase.PAIRED || s.phase == ServerPhase.RECEIVED)
         if (s.phase == ServerPhase.FAILED && failure != null) {
             Column(Modifier.offset(160.dp, 260.dp).width(1600.dp)) {
-                val reason = if (PhoneScreenModel.tooManySignIns(s, ui.purpose)) R.string.storage_phone_fail_sign_ins else failureOf(failure)
+                val reason = when {
+                    PhoneScreenModel.tooManySignIns(s, ui.purpose) -> R.string.storage_phone_fail_sign_ins
+                    // (Phone editor §2.1 item 5) The editor's session ends on its own clocks: say which, and what to do.
+                    editor && failure == LanFailure.EXPIRED -> R.string.phone_editor_expired
+                    else -> failureOf(failure)
+                }
                 Line(stringResource(reason), GuideUi.sans(36, FontWeight.SemiBold, GuideUi.Warn), maxLines = 3)
                 // U-N1: after too many failed sign-ins, the last one's reason too.
                 PhoneScreenModel.failedSignIn(s, ui.purpose)?.let { text ->
@@ -99,7 +111,7 @@ fun PhoneSetupScreen(ui: PhoneSetupUi, modifier: Modifier = Modifier) {
             Line(stringResource(R.string.backup_phone_starting), GuideUi.sans(36), Modifier.offset(160.dp, 260.dp))
             return@Box
         }
-        if (ui.screen.large) {
+        if (ui.screen.large && !editorPaired) {
             Column(Modifier.offset(160.dp, 240.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                 Line(stringResource(R.string.backup_phone_or_open), GuideUi.sans(36, color = GuideUi.Fg70))
                 Line(base, GuideUi.mono(72, FontWeight.Medium))
@@ -110,7 +122,8 @@ fun PhoneSetupScreen(ui: PhoneSetupUi, modifier: Modifier = Modifier) {
             Box(Modifier.offset(160.dp, 260.dp).size(440.dp).background(Color.White, RoundedCornerShape(20.dp)).padding(20.dp)) {
                 QrImage(s.qrUrl!!, 400.dp, stringResource(R.string.backup_phone_scan))
             }
-            Column(Modifier.offset(680.dp, 260.dp).width(1176.dp)) {
+            if (editorPaired) EditorConnected(s, base, code, ui.screen.editorFocus)
+            else Column(Modifier.offset(680.dp, 260.dp).width(1176.dp)) {
                 Line(stringResource(R.string.backup_phone_scan), GuideUi.sans(36, FontWeight.SemiBold))
                 Spacer(Modifier.height(28.dp))
                 Line(stringResource(R.string.backup_phone_or_open), GuideUi.sans(26, color = GuideUi.Fg65))
@@ -121,6 +134,7 @@ fun PhoneSetupScreen(ui: PhoneSetupUi, modifier: Modifier = Modifier) {
                 if (s.wrongCodes >= LanLimits.PAIR_MAX_WRONG) Line(stringResource(R.string.backup_phone_new_code), GuideUi.sans(24, color = GuideUi.Warn))
                 Spacer(Modifier.height(28.dp))
                 Line(statusText(s, ui.purpose), GuideUi.sans(26))
+                if (editor) Line(stringResource(R.string.phone_editor_waiting_hint), GuideUi.sans(24, color = GuideUi.Fg65), Modifier.testTag(PHONE_EDITOR_HINT_TAG), maxLines = 2)
                 // U-N1 (closure fix pass): a failed phone sign-in shows on the TV too, in amber (reason + next step).
                 PhoneScreenModel.failedSignIn(s, ui.purpose)?.let { text ->
                     Line(text, GuideUi.sans(24, color = GuideUi.Warn), Modifier.testTag(PHONE_SIGN_IN_FAILED_TAG), maxLines = 3)
@@ -134,7 +148,7 @@ fun PhoneSetupScreen(ui: PhoneSetupUi, modifier: Modifier = Modifier) {
             }
         }
         Column(Modifier.align(Alignment.BottomStart).padding(start = 64.dp, end = 64.dp, bottom = 40.dp)) {
-            if (typeOnTv) {
+            if (typeOnTv && !editorPaired) {
                 val focused = ui.screen.typeOnTvFocused
                 Box(
                     Modifier.testTag(PHONE_TYPE_ON_TV_TAG)
@@ -146,7 +160,9 @@ fun PhoneSetupScreen(ui: PhoneSetupUi, modifier: Modifier = Modifier) {
                 }
                 Spacer(Modifier.height(16.dp))
             }
-            if (hint) {
+            if (editorPaired) {
+                Line(stringResource(R.string.phone_editor_limits), GuideUi.sans(24, color = GuideUi.Fg55), Modifier.width(1792.dp).testTag(PHONE_EDITOR_LIMITS_TAG), maxLines = 2)
+            } else if (hint) {
                 Line(stringResource(R.string.backup_phone_isolation_hint), GuideUi.sans(24, color = GuideUi.Warn), Modifier.width(1792.dp).testTag(PHONE_HINT_TAG), maxLines = 3)
             } else {
                 Line(stringResource(R.string.backup_phone_footer), GuideUi.sans(24, color = GuideUi.Fg55), Modifier.testTag(PHONE_FOOTER_TAG), maxLines = 2)
@@ -155,12 +171,45 @@ fun PhoneSetupScreen(ui: PhoneSetupUi, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * (Phone editor §2.1 item 3, §8.2) The connected CHANNEL_EDITOR column: who is connected, what happens to their changes,
+ * and two buttons drawn like "Type on the TV instead" (focus 0 Keep watching, 1 Stop phone editing). The QR card stays
+ * on the left (the same phone can re-pair); the typed address and code stay small underneath.
+ */
+@Composable
+private fun EditorConnected(s: LanServerState, base: String, code: String, focus: Int) {
+    Column(Modifier.offset(680.dp, 260.dp).width(1176.dp)) {
+        Line(stringResource(R.string.phone_editor_connected, s.pairedFrom ?: ""), GuideUi.sans(36, FontWeight.SemiBold))
+        Spacer(Modifier.height(16.dp))
+        Line(stringResource(R.string.phone_editor_live_body), GuideUi.sans(26, color = GuideUi.Fg65), maxLines = 2)
+        Spacer(Modifier.height(36.dp))
+        EditorButton(stringResource(R.string.phone_editor_keep_watching), focus == 0, Modifier.testTag(PHONE_EDITOR_KEEP_TAG))
+        Spacer(Modifier.height(16.dp))
+        EditorButton(stringResource(R.string.phone_editor_stop), focus == 1, Modifier.testTag(PHONE_EDITOR_STOP_TAG))
+        Spacer(Modifier.height(40.dp))
+        Line(base, GuideUi.mono(28, FontWeight.Medium, GuideUi.Fg55))
+        Line(code, GuideUi.mono(36, FontWeight.Medium, GuideUi.Fg55).copy(letterSpacing = 0.2.em), Modifier.testTag(PHONE_CODE_TAG))
+    }
+}
+
+@Composable
+private fun EditorButton(text: String, focused: Boolean, modifier: Modifier) {
+    Box(
+        modifier
+            .background(if (focused) GuideUi.Fg else GuideUi.White10, RoundedCornerShape(14.dp))
+            .then(if (focused) Modifier.border(GuideUi.FocusRing, GuideUi.Accent, RoundedCornerShape(14.dp)) else Modifier)
+            .padding(horizontal = 26.dp, vertical = 14.dp),
+    ) {
+        Line(text, GuideUi.sans(24, FontWeight.SemiBold, if (focused) GuideUi.Canvas else GuideUi.Fg))
+    }
+}
+
 @Composable
 private fun statusText(s: LanServerState, purpose: PhonePurpose): String = when (s.phase) {
     ServerPhase.PAIRED -> stringResource(R.string.backup_phone_connected, s.pairedFrom ?: "")
     ServerPhase.RECEIVED ->
         stringResource(if (purpose == PhonePurpose.NETWORK_FOLDER) R.string.storage_phone_received else R.string.backup_phone_received)
-    else -> stringResource(R.string.backup_phone_waiting)
+    else -> stringResource(if (purpose == PhonePurpose.CHANNEL_EDITOR) R.string.phone_editor_waiting else R.string.backup_phone_waiting)
 }
 
 private fun titleOf(p: PhonePurpose): Int = when (p) {

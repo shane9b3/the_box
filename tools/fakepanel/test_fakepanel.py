@@ -1086,7 +1086,7 @@ class TestSynthetic(PanelCase):
         self.assertIn(b"250_seg", pl)
 
     def test_unknown_key_and_validation(self):
-        for patch in ({"nope": 1}, {"synthetic": 20001}, {"epg_version": "x"}):
+        for patch in ({"nope": 1}, {"synthetic": 60001}, {"epg_version": "x"}):
             req = urllib.request.Request(f"http://127.0.0.1:{self.port}/admin/config", json.dumps(patch).encode(), method="POST")
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 urllib.request.urlopen(req, timeout=5)

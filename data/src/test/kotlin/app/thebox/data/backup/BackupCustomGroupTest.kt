@@ -1,5 +1,8 @@
 package app.thebox.data.backup
 
+import app.thebox.core.backup.BackupCounts
+import app.thebox.core.backup.BackupReader
+import app.thebox.core.backup.BackupRecord
 import app.thebox.core.backup.MergePlanner
 import app.thebox.core.backup.RestoreMode
 import app.thebox.core.backup.RestoreResult
@@ -34,7 +37,12 @@ import java.io.File
 import java.io.OutputStream
 import java.nio.file.Files
 
-/** docs/design/m6-channel-editor.md §6.2 `BackupCustomGroupTest` (§3.6 "Backup", purge c). */
+/**
+ * docs/design/m6-channel-editor.md §6.2 `BackupCustomGroupTest` (§3.6 "Backup", purge c); extended for the phone editor's
+ * custom groups (docs/design/m6-phone-editor.md §3.5, §10.2: export order, `sortIndex` round trip, merge creates the
+ * group and keeps moves, replace removes local custom groups not in the file, a fresh playlist keeps moves into provider
+ * groups).
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class BackupCustomGroupTest {
@@ -148,5 +156,128 @@ class BackupCustomGroupTest {
         assertEquals("g:news", dst.db.channelDao().row(pid, "k1")!!.groupKey)
         dst.db.newGroup(pid, "g:sport", "Sport")
         assertEquals("g:sport", dst.db.channelDao().row(pid, "k1")!!.groupKey)
+    }
+
+    // ---------------------------------------------------------------- custom groups (docs/design/m6-phone-editor.md §3.5)
+
+    private suspend fun customGroup(g: Graph, pid: Long, key: String, name: String, sort: Int) =
+        g.db.exec("INSERT INTO channel_group(playlist_id, kind, group_key, name, sort_index, is_adult, custom) VALUES (?, 0, ?, ?, ?, 0, 1)", pid, key, name, sort)
+
+    private suspend fun customs(g: Graph) = g.db.strings(
+        "SELECT group_key || '|' || name || '|' || sort_index || '|' || COALESCE(missing_since, '-') FROM channel_group WHERE custom = 1 ORDER BY id",
+    )
+
+    private val u1 = "u:aaaaaaaaaaaaaaaa"
+    private val u2 = "u:bbbbbbbbbbbbbbbb"
+    private val u3 = "u:cccccccccccccccc"
+
+    @Test
+    fun customGroupsAreExportedFirstWithTheirSortIndex() = runBlocking {
+        val src = graph()
+        val a = library(src, "g:news")
+        customGroup(src, a, u2, "Picks", -2)
+        customGroup(src, a, u1, "Kids mix", -1)
+        src.db.exec("INSERT INTO group_prefs(playlist_id, kind, group_key, hidden, updated_at) VALUES (?, 0, ?, 1, 1)", a, u2)
+        src.db.exec("INSERT INTO channel_prefs(playlist_id, stable_key, hidden, watch_count, updated_at, custom_group_key, custom_sort_index) VALUES (?, 'k1', 0, 0, 1, ?, 0)", a, u2)
+        val file = export(src)
+        val records = file.inputStream().use { input ->
+            val r = BackupReader(input)
+            val header = r.readHeader()
+            assertEquals(2, header.counts[BackupCounts.CUSTOM_GROUPS])
+            buildList { while (true) add(r.next() ?: break) }
+        }
+        val kinds = records.map { it.javaClass.simpleName }
+        val firstCustom = kinds.indexOf("CustomGroup")
+        assertTrue(firstCustom >= 0)
+        assertTrue("custom_group before group_pref", firstCustom < kinds.indexOf("GroupPref"))
+        assertTrue("custom_group before channel_pref", kinds.lastIndexOf("CustomGroup") < kinds.indexOf("ChannelPref"))
+        assertEquals(
+            "in row order, with the sort index",
+            listOf(BackupRecord.CustomGroup("uid-a", u2, "Picks", -2), BackupRecord.CustomGroup("uid-a", u1, "Kids mix", -1)),
+            records.filterIsInstance<BackupRecord.CustomGroup>(),
+        )
+    }
+
+    @Test
+    fun mergeCreatesTheGroupAndKeepsItsMovesAndPrefs() = runBlocking {
+        val src = graph()
+        val a = library(src, "g:news", "g:sport")
+        customGroup(src, a, u1, "Picks", -3)
+        src.db.exec("INSERT INTO group_prefs(playlist_id, kind, group_key, hidden, custom_sort_index, updated_at) VALUES (?, 0, ?, 1, 0, 1)", a, u1)
+        src.db.exec("INSERT INTO channel_prefs(playlist_id, stable_key, hidden, watch_count, updated_at, custom_group_key, custom_sort_index) VALUES (?, 'k1', 0, 0, 1, ?, 5)", a, u1)
+        val file = export(src)
+        val dst = graph()
+        val d = library(dst, "g:news", "g:sport") // has provider groups: a dangling key would be dropped
+        customGroup(dst, d, u1, "Old name", 7)
+        assertTrue(dst.service.restore(file, null, RestoreMode.MERGE) is RestoreResult.Done)
+        assertEquals("the file's name and order win", listOf("$u1|Picks|-3|-"), customs(dst))
+        assertEquals(listOf("k1|$u1|-"), prefs(dst))
+        assertEquals(listOf("5"), dst.db.strings("SELECT custom_sort_index FROM channel_prefs"))
+        assertEquals(listOf("1|0"), dst.db.strings("SELECT hidden || '|' || custom_sort_index FROM group_prefs WHERE group_key = ?", u1))
+        assertEquals("k1 is in the custom group", u1, run {
+            dst.db.newChannel(d, "k1", "K1", dst.db.strings("SELECT id FROM channel_group WHERE group_key = 'g:news'").single().toLong())
+            dst.db.channelDao().row(d, "k1")!!.groupKey
+        })
+    }
+
+    @Test
+    fun mergeKeepsLocalCustomGroupsReplaceRemovesThoseNotInTheFile() = runBlocking {
+        val src = graph()
+        val a = library(src, "g:news")
+        customGroup(src, a, u1, "From file", -1)
+        val file = export(src)
+        for ((mode, expected) in listOf(
+            RestoreMode.MERGE to listOf("$u2|Local|-2|-", "$u3|Local moved|-5|-", "$u1|From file|-1|-"),
+            RestoreMode.REPLACE to listOf("$u1|From file|-1|-"),
+        )) {
+            val dst = graph()
+            val d = library(dst, "g:news")
+            customGroup(dst, d, u2, "Local", -2)
+            customGroup(dst, d, u3, "Local moved", -5)
+            dst.db.exec("INSERT INTO channel_prefs(playlist_id, stable_key, hidden, watch_count, updated_at, custom_group_key) VALUES (?, 'k9', 0, 0, 1, ?)", d, u3)
+            assertTrue(dst.service.restore(file, null, mode) is RestoreResult.Done)
+            assertEquals(mode.name, expected, customs(dst))
+            assertEquals(mode.name, if (mode == RestoreMode.MERGE) listOf("k9|$u3|-") else listOf("k9|-|-"), prefs(dst))
+        }
+    }
+
+    @Test
+    fun aFreshPlaylistKeepsMovesIntoProviderGroupsAndCustomGroups() = runBlocking {
+        val src = graph()
+        val a = library(src, "g:news", "g:sport")
+        customGroup(src, a, u1, "Picks", -1)
+        src.db.exec("INSERT INTO channel_prefs(playlist_id, stable_key, hidden, watch_count, updated_at, custom_group_key, custom_sort_index) VALUES (?, 'k1', 0, 0, 1, 'g:sport', 2)", a)
+        src.db.exec("INSERT INTO channel_prefs(playlist_id, stable_key, hidden, watch_count, updated_at, custom_group_key, custom_sort_index) VALUES (?, 'k2', 0, 0, 1, ?, 0)", a, u1)
+        val file = export(src)
+        val dst = graph() // fresh: the restore adds the playlist; its only LIVE group row is the restored custom one
+        assertTrue(dst.service.restore(file, null, RestoreMode.MERGE) is RestoreResult.Done)
+        assertEquals(listOf("$u1|Picks|-1|-"), customs(dst))
+        assertEquals("both moves kept (dropDanglingGroup counts provider groups only)", listOf("k1|g:sport|-", "k2|$u1|-"), prefs(dst))
+    }
+
+    @Test
+    fun aRestoredCustomGroupThatARuleMatchesIsHidden() = runBlocking {
+        val src = graph()
+        val a = library(src, "g:news")
+        customGroup(src, a, u1, "Sport picks", -1)
+        src.db.exec("INSERT INTO hide_rule(playlist_id, target, pattern, is_regex, enabled, created_at) VALUES (?, 0, 'sport', 0, 1, 1)", a)
+        val file = export(src)
+        val dst = graph()
+        library(dst, "g:news")
+        assertTrue(dst.service.restore(file, null, RestoreMode.MERGE) is RestoreResult.Done)
+        assertEquals(listOf("1"), dst.db.strings("SELECT rule_hidden FROM channel_group WHERE group_key = ?", u1))
+    }
+
+    @Test
+    fun aNonCustomKeyInACustomGroupRecordIsSkipped() = runBlocking {
+        val src = graph()
+        val a = library(src, "g:news")
+        // A hand-made row with a provider-style key flagged custom: the restore must not plant it as a provider row.
+        customGroup(src, a, "g:planted", "Planted", -1)
+        val file = export(src)
+        val dst = graph()
+        library(dst, "g:news")
+        assertTrue(dst.service.restore(file, null, RestoreMode.MERGE) is RestoreResult.Done)
+        assertEquals(0L, dst.db.strings("SELECT COUNT(*) FROM channel_group WHERE group_key = 'g:planted'").single().toLong())
     }
 }

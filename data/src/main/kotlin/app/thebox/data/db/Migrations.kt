@@ -16,6 +16,7 @@ import androidx.sqlite.execSQL
  * its index, with no rebuild.
  * 5 → 6 is hand-written ([MIGRATION_5_6], docs/design/m6-event-channels.md §4.5): five `playlist` columns, with no
  * rebuild.
+ * 6 → 7 is hand-written ([MIGRATION_6_7], docs/design/m6-phone-editor.md §3.1): `channel_group.custom`, with no rebuild.
  *
  * Policy:
  * - Every schema change bumps `LibraryDatabase.VERSION`, commits the new exported JSON under
@@ -108,5 +109,20 @@ object Migrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+    /**
+     * v6 → v7 (docs/design/m6-phone-editor.md §3.1): custom groups. One ADD COLUMN; every existing group gets
+     * `custom = 0` (a provider group: no behaviour change). No index (custom rows are few and every reader already
+     * filters by `playlist_id`), no table rebuild, no downgrade path.
+     */
+    val SQL_6_7: List<String> = listOf(
+        "ALTER TABLE `channel_group` ADD COLUMN `custom` INTEGER NOT NULL DEFAULT 0",
+    )
+
+    val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+        override fun migrate(connection: SQLiteConnection) {
+            for (sql in SQL_6_7) connection.execSQL(sql)
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 }

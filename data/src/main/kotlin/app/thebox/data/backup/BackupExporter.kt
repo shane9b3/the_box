@@ -75,6 +75,7 @@ internal class BackupExporter(
                 BackupCounts.REMINDERS to count("SELECT COUNT(*) FROM reminder WHERE state = 0 AND start_min * 60000 > $now"),
                 BackupCounts.EPG_MAPPINGS to count("SELECT COUNT(*) FROM epg_mapping"),
                 BackupCounts.HIDE_RULES to count("SELECT COUNT(*) FROM hide_rule"),
+                BackupCounts.CUSTOM_GROUPS to count("SELECT COUNT(*) FROM channel_group WHERE kind = 0 AND custom = 1"),
             )
         }
         val header = BackupHeader(createdAtMs = now, appVersionName = env.versionName, appVersionCode = env.versionCode, includesLogins = secrets != null, counts = counts)
@@ -103,6 +104,12 @@ internal class BackupExporter(
             }
         }
         db.read {
+            // (docs/design/m6-phone-editor.md §3.5) Custom groups first, so a restore has the group before its prefs and
+            // before the channel_pref records that move channels into it (dropDanglingGroup looks the key up).
+            stream("SELECT playlist_id, group_key, name, sort_index FROM channel_group WHERE kind = 0 AND custom = 1 ORDER BY playlist_id, id") { st ->
+                val uid = uidOf[st.getLong(0)] ?: return@stream
+                w.write(BackupRecord.CustomGroup(uid, st.getText(1), st.getText(2), st.getLong(3).toInt()))
+            }
             stream("SELECT playlist_id, kind, group_key, hidden, locked, custom_sort_index, custom_name FROM group_prefs ORDER BY playlist_id, kind, group_key") { st ->
                 val uid = uidOf[st.getLong(0)] ?: return@stream
                 w.write(BackupRecord.GroupPref(uid, st.getLong(1).toInt(), st.getText(2), st.getLong(3) != 0L, st.boolOrNull(4), st.intOrNull(5), st.textOrNull(6)))

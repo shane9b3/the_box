@@ -44,7 +44,7 @@ interface GroupDao {
           AND COALESCE(gp.hidden, 0) = 0
           AND g.rule_hidden = 0
           AND (:unlocked = 1 OR COALESCE(gp.locked, g.is_adult, 0) = 0)
-        ORDER BY gp.custom_sort_index IS NULL, gp.custom_sort_index, g.sort_index""",
+        ORDER BY gp.custom_sort_index IS NULL, gp.custom_sort_index, g.sort_index, g.id""",
     )
     fun groups(playlistId: Long, kind: Int, unlocked: Boolean): Flow<List<GroupRow>>
 
@@ -52,7 +52,8 @@ interface GroupDao {
      * (M5, docs/design/m5-setup-settings.md §4.3, B3, S10) The Groups panel and the player's group column: every group
      * with `hidden = 0 AND rule_hidden = 0` (locked ones included, "Show with lock"), with `locked` =
      * `(:access != 0) AND COALESCE(gp.locked, CASE WHEN :access IN (1, 3) THEN g.is_adult ELSE 0 END, 0) = 1` and its
-     * full channel count. `:access` = `ParentalAccess.ordinal`.
+     * full channel count. `:access` = `ParentalAccess.ordinal`. (docs/design/m6-phone-editor.md S7) Ties on
+     * `sort_index` are broken by `g.id`, as in `EditorQueries.GROUP_ORDER`, so every reader orders custom groups alike.
      */
     @Query(
         """
@@ -66,7 +67,7 @@ interface GroupDao {
         WHERE g.playlist_id = :playlistId AND g.kind = :kind AND g.missing_since IS NULL
           AND COALESCE(gp.hidden, 0) = 0
           AND g.rule_hidden = 0
-        ORDER BY gp.custom_sort_index IS NULL, gp.custom_sort_index, g.sort_index""",
+        ORDER BY gp.custom_sort_index IS NULL, gp.custom_sort_index, g.sort_index, g.id""",
     )
     fun panelGroups(playlistId: Long, kind: Int, access: Int): Flow<List<PanelGroupRow>>
 

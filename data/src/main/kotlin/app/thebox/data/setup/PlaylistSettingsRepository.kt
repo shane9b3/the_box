@@ -297,6 +297,7 @@ class PlaylistSettingsRepository @Inject constructor(
 
     // ------------------------------------------------------------------ GroupsReviewSource
 
+    // (docs/design/m6-phone-editor.md §3.2) Provider groups only: custom groups (`custom = 1`) are not reviewed.
     override suspend fun groups(playlistId: Long): List<ReviewGroup> = db.read {
         usePrepared(
             """
@@ -304,7 +305,7 @@ class PlaylistSettingsRepository @Inject constructor(
                    (SELECT COUNT(*) FROM channel c WHERE c.group_id = g.id AND c.missing_since IS NULL)
             FROM channel_group g
             LEFT JOIN group_prefs gp ON gp.playlist_id = g.playlist_id AND gp.kind = g.kind AND gp.group_key = g.group_key
-            WHERE g.playlist_id = ? AND g.kind = 0 AND g.missing_since IS NULL
+            WHERE g.playlist_id = ? AND g.kind = 0 AND g.missing_since IS NULL AND g.custom = 0
             ORDER BY g.sort_index, g.id""",
         ) { st ->
             st.bindLong(1, playlistId)

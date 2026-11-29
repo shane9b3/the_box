@@ -774,6 +774,25 @@ class GuideBehaviourTest {
             assertEquals(after, w.calls.calls.count { it.name == "loadLineup" })
         }
 
+        /** (Phone editor review S8) The current group vanishes from Sources (hidden or deleted on the phone): All, tuned row focused. */
+        @Test fun aVanishedGroupMovesTheGuideToAllWithTheTunedRowFocused() {
+            val w = GuideWorld(lastSourceHint = GuideSource.Group(1, "news"), tunedRow = 3)
+            val group = w.entries.first { it.section == SourceSection.GROUP }.source
+            assertEquals(group, w.calls.last("loadLineup")!!.args[0])
+            w.send(GuideEvent.Sources(w.entries.filter { it.source != group }))
+            assertEquals(GuideSource.All(1), w.calls.last("loadLineup")!!.args[0])
+            assertEquals(GuideSource.All(1), w.calls.last("persistSource")!!.args[0])
+            assertEquals(3, w.machine.frame.focus!!.row)
+        }
+
+        /** A group that is still listed (or whose playlist has no All entry) does not move the guide. */
+        @Test fun aListedGroupStays() {
+            val w = GuideWorld(lastSourceHint = GuideSource.Group(1, "news"))
+            val loads = w.calls.calls.count { it.name == "loadLineup" }
+            w.send(GuideEvent.Sources(w.entries))
+            assertEquals(loads, w.calls.calls.count { it.name == "loadLineup" })
+        }
+
         @Test fun lineupReemissionKeepsTheFocusedRowId() {
             val w = GuideWorld()
             w.press(DOWN); w.press(DOWN) // row 2

@@ -8,8 +8,13 @@ import numpy as np
 from PIL import Image, ImageDraw
 from skimage import measure
 
-root = pathlib.Path(sys.argv[1])
-preview = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None
+# `--phone-svg` (anywhere): print the inline wordmark <svg> of the phone pages (data/src/main/assets/phone/*.html) and
+# exit without writing anything. Paste it over the <svg class="logo"> in pair.html, app.html and editor.html;
+# PhoneAssetsTest keeps the three equal to ui/.../wordmark.xml's pathData.
+PHONE_SVG = "--phone-svg" in sys.argv
+_args = [a for a in sys.argv[1:] if not a.startswith("--")]
+root = pathlib.Path(_args[0])
+preview = pathlib.Path(_args[1]) if len(_args) > 1 and _args[1] else None
 res = root / "app/src/main/res"
 ui_res = root / "ui/src/main/res"  # the guide header (:ui) draws the wordmark (design §3.17, §2.13 item 16)
 BG = (0x0A, 0x0D, 0x13)
@@ -61,6 +66,12 @@ def path_data(ps, tf):
         q = [tf(x, y) for x, y in p]
         parts.append("M" + " ".join(num(x) + "," + num(y) for x, y in q) + "Z")
     return "".join(parts)
+
+
+if PHONE_SVG:
+    d = "".join("M" + " ".join(num(x) + "," + num(y) for x, y in p) + "Z" for p in polys)
+    print(f'<svg class="logo" viewBox="0 0 {W} {H}" role="img" aria-label="The Box"><path fill="#EEF1F6" fill-rule="evenodd" d="{d}"/></svg>')
+    sys.exit(0)
 
 
 def vector(path, vw, vh, dw, dh, comment):

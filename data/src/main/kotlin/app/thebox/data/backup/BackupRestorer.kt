@@ -17,6 +17,8 @@ import app.thebox.core.backup.RestorePreview
 import app.thebox.core.backup.RestoreResult
 import app.thebox.core.common.BoxLog
 import app.thebox.core.common.Outcome
+import app.thebox.core.editor.GroupNames
+import app.thebox.core.identity.GroupKeys
 import app.thebox.core.settings.SettingsStore
 import app.thebox.core.source.PlaylistType
 import app.thebox.data.contracts.CredentialStore
@@ -29,6 +31,7 @@ import app.thebox.data.repo.bindTextOrNull
 import app.thebox.data.repo.exec
 import app.thebox.data.repo.queryLong
 import app.thebox.data.repo.writeTransaction
+import app.thebox.data.rules.RuleHiddenPass
 import app.thebox.data.work.ImportMutex
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
@@ -284,6 +287,7 @@ internal class BackupRestorer(
         val listIdOf = HashMap<String, Long>()
         val localOf = HashMap<Long, LocalState?>() // pid → the local playlist's type and refresh_seq, read once per pass
         val problems = HashSet<String>()
+        val restoredCustom = HashSet<Long>() // playlists that got a custom group (their hide-rule flag is recomputed below)
         FileInputStream(file).use { input ->
             val r = BackupReader(input)
             r.readHeader()
@@ -397,13 +401,36 @@ internal class BackupRestorer(
                         }
                         rows++
                     }
-                    // (Phone editor commit 0) CustomGroup is restored by WP-B (docs/design/m6-phone-editor.md §3.5).
-                    is BackupRecord.CustomGroup -> Unit
+                    is BackupRecord.CustomGroup -> {
+                        // (docs/design/m6-phone-editor.md §3.5) A user-made group. Only `u:` keys: anything else would
+                        // plant a row the refresh owns. An existing custom row takes the file's name and order; a
+                        // provider row with the same key (impossible by construction) is left alone.
+                        val pid = idOf[rec.playlistUid] ?: run { problems += rec.playlistUid; null } ?: continue
+                        if (!GroupKeys.isCustom(rec.groupKey)) { problems += "custom_group key"; continue }
+                        val name = GroupNames.clean(rec.name) ?: run { problems += "custom_group name"; null } ?: continue
+                        conn.exec(
+                            "INSERT INTO channel_group(playlist_id, kind, group_key, name, sort_index, is_adult, custom) VALUES (?, 0, ?, ?, ?, 0, 1) " +
+                                "ON CONFLICT(playlist_id, kind, group_key) DO UPDATE SET name = excluded.name, sort_index = excluded.sort_index " +
+                                "WHERE channel_group.custom = 1",
+                        ) { bindLong(1, pid); bindText(2, rec.groupKey); bindText(3, name); bindLong(4, rec.sortIndex.toLong()) }
+                        restoredCustom += pid
+                        rows++
+                    }
                     is BackupRecord.Playlist, is BackupRecord.Settings, is BackupRecord.Secrets, is BackupRecord.End -> Unit
                 }
             }
         }
-        if (problems.isNotEmpty()) BoxLog.w(TAG, "${problems.size} unknown playlist uid(s) in keyed records; skipped")
+        if (problems.isNotEmpty()) BoxLog.w(TAG, "${problems.size} unknown playlist uid(s) or bad custom groups in keyed records; skipped")
+        // (Phone editor §3.4, S14) A restored custom group a group-name rule matches is hidden now, not at the next refresh.
+        for (pid in restoredCustom) {
+            conn.usePrepared("SELECT group_key, name FROM channel_group WHERE playlist_id = ? AND kind = 0 AND custom = 1") { st ->
+                st.bindLong(1, pid)
+                buildList { while (st.step()) add(st.getText(0) to st.getText(1)) }
+            }.forEach { (key, name) ->
+                val hit = RuleHiddenPass.groupRule(conn, pid, name) != null
+                conn.exec("UPDATE channel_group SET rule_hidden = ? WHERE playlist_id = ? AND kind = 0 AND group_key = ?") { bindBool(1, hit); bindLong(2, pid); bindText(3, key) }
+            }
+        }
 
         // Settings last, inside this transaction (§3.10.4; the store cancels pending writes of the domains it replaces).
         store.importInTransaction(scan.settings, replace = mode == RestoreMode.REPLACE)
@@ -421,7 +448,9 @@ internal class BackupRestorer(
      */
     private suspend fun dropDanglingGroup(conn: PooledConnection, pid: Long, fields: Map<String, JsonElement>): Map<String, JsonElement> {
         val key = (fields[CUSTOM_GROUP_KEY] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return fields
-        val groups = conn.queryLong("SELECT COUNT(*) FROM channel_group WHERE playlist_id = ? AND kind = 0") { bindLong(1, pid) }
+        // (docs/design/m6-phone-editor.md §3.2) Provider groups only: a fresh restore has restored custom groups (pass 3
+        // writes them first) but no provider groups until the first refresh, and moves into those must be kept.
+        val groups = conn.queryLong("SELECT COUNT(*) FROM channel_group WHERE playlist_id = ? AND kind = 0 AND custom = 0") { bindLong(1, pid) }
         if (groups == 0L) return fields
         val exists = conn.queryLong("SELECT COUNT(*) FROM channel_group WHERE playlist_id = ? AND kind = 0 AND group_key = ?") {
             bindLong(1, pid); bindText(2, key)
@@ -433,6 +462,8 @@ internal class BackupRestorer(
         val user = MergePlanner.CHANNEL_PREF_COLUMNS.filter { it != "hidden" && it != "watch_count" }
         for (pid in playlistIds) {
             conn.exec("DELETE FROM group_prefs WHERE playlist_id = ?") { bindLong(1, pid) }
+            // (docs/design/m6-phone-editor.md §3.5) Custom groups are user data: REPLACE keeps only the file's.
+            conn.exec("DELETE FROM channel_group WHERE playlist_id = ? AND custom = 1") { bindLong(1, pid) }
             // Learned columns (playback_flags, fps_milli) stay: only the user's choices are replaced.
             conn.exec("UPDATE channel_prefs SET hidden = 0, watch_count = 0, ${user.joinToString { "$it = NULL" }} WHERE playlist_id = ?") { bindLong(1, pid) }
             conn.exec("DELETE FROM reminder WHERE playlist_id = ? AND state = 0") { bindLong(1, pid) }

@@ -1098,7 +1098,7 @@ class Panel:
         unknown = [k for k in patch if k not in DEFAULTS]
         if unknown:
             raise ValueError("unknown config keys: " + ", ".join(unknown))
-        for k, hi in (("synthetic", 20000), ("synthetic_days_back", 400), ("synthetic_days_ahead", 400), ("epg_version", 10**6), ("epg_status", 599)):
+        for k, hi in (("synthetic", cat.SYN_MAX), ("synthetic_days_back", 400), ("synthetic_days_ahead", 400), ("epg_version", 10**6), ("epg_status", 599)):
             if k in patch and (isinstance(patch[k], bool) or not isinstance(patch[k], int) or not 0 <= patch[k] <= hi):
                 raise ValueError(f"{k} must be an integer 0..{hi}")
         if "timeshift_mode" in patch and patch["timeshift_mode"] not in ("clip3", "duration"):
@@ -2547,7 +2547,7 @@ def main(argv=None):
     ap.add_argument("--fault", action="append", default=[], metavar="KEY=JSON", help="global fault, e.g. linger=5")
     ap.add_argument("--stream-fault", action="append", default=[], metavar="ID:KEY=JSON")
     ap.add_argument("--media-dir", default=os.path.join(HERE, "media"))
-    ap.add_argument("--synthetic", type=int, metavar="N", help="replace the catalog live channels with N generated ones (<= 20000)")
+    ap.add_argument("--synthetic", type=int, metavar="N", help=f"replace the catalog live channels with N generated ones (<= {cat.SYN_MAX})")
     ap.add_argument("--synthetic-days-back", type=int, help="synthetic EPG days before server start (default 3)")
     ap.add_argument("--synthetic-days-ahead", type=int, help="synthetic EPG days after server start (default 7)")
     ap.add_argument("--no-ffmpeg", action="store_true")

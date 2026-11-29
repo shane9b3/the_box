@@ -59,6 +59,8 @@
 
   // ---- state polling ----
   function renderState(s) {
+    // The server serves editor.html at /app for CHANNEL_EDITOR sessions; a stale setup page (S12) just reloads into it.
+    if (s.purpose === 'CHANNEL_EDITOR') { location.replace('/app'); return; }
     if (s.uploadMaxBytes > 0 && s.uploadMaxBytes !== maxBytes) { maxBytes = s.uploadMaxBytes; updateLimits(); }
     if (s.purpose === 'NETWORK_FOLDER') {
       if (purpose === null) { buildTabs(s.purpose); initFolder(s.folder); }

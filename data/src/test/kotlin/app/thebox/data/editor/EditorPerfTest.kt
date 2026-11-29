@@ -8,6 +8,8 @@ import app.thebox.core.editor.WriteResult
 import app.thebox.core.guide.GuideSource
 import app.thebox.core.parental.ParentalAccess
 import app.thebox.data.guide.GuideGraph
+import app.thebox.data.repo.queryLong
+import app.thebox.data.repo.read
 import app.thebox.data.repo.writeTransaction
 import app.thebox.data.testutil.TestGraph
 import kotlinx.coroutines.flow.first
@@ -157,6 +159,73 @@ class EditorPerfTest {
             assertEquals(20_000 / 600 + 1 + 100 - 1, gq.lineup(GuideSource.Group(pid, "g:7"), ParentalAccess.OPEN).ids.size)
         } finally {
             db.close()
+        }
+    }
+
+    /**
+     * docs/design/m6-phone-editor.md §10.2 `EditorPerfTest` at 50,000 channels / 2,000 groups with 40,000 materialised
+     * `channel_prefs` rows (§9 "Phone edit latency"): `groupFacts` ≤ 20 ms, PlaceChannels in a 5,000-channel group ≤
+     * 150 ms (PHONE, locked access). Also logs one guide prefs-signature scan (the S13 gate is 25 ms on the Fire TV Stick
+     * 4K; the JVM number is a proxy only) and a PlaceGroups over the 2,000 groups.
+     */
+    @Test
+    fun phoneEditorBudgetsAt50k() = runBlocking {
+        val big = EditorWorld()
+        try {
+            val bp = big.p
+            big.db.writeTransaction {
+                usePrepared("INSERT INTO channel_group(playlist_id, kind, group_key, name, sort_index, is_adult) VALUES (?, 0, ?, ?, ?, ?)") { st ->
+                    for (i in 0 until 2_000) {
+                        st.bindLong(1, bp); st.bindText(2, "g:$i"); st.bindText(3, "Group $i"); st.bindLong(4, i.toLong()); st.bindLong(5, if (i % 100 == 99) 1 else 0)
+                        st.step(); st.reset(); st.clearBindings()
+                    }
+                }
+                val ids = usePrepared("SELECT id, group_key FROM channel_group WHERE playlist_id = ?") { st ->
+                    st.bindLong(1, bp); buildMap { while (st.step()) put(st.getText(1), st.getLong(0)) }
+                }
+                // g:0 holds 5,000 channels (the drag), the other 1,999 share 45,000.
+                usePrepared(
+                    "INSERT INTO channel(playlist_id, stable_key, key_rule, kind, name, norm_name, sort_index, group_id, url, is_adult, " +
+                        "content_hash, missing_count, first_seen_at, updated_at) VALUES (?, ?, 'URL', 0, ?, '', ?, ?, 'http://h', 0, 0, 0, 1, 1)",
+                ) { st ->
+                    for (i in 0 until 50_000) {
+                        val g = if (i < 5_000) 0 else 1 + (i % 1_999)
+                        st.bindLong(1, bp); st.bindText(2, "k$i"); st.bindText(3, "Channel $i"); st.bindLong(4, i.toLong()); st.bindLong(5, ids.getValue("g:$g"))
+                        st.step(); st.reset(); st.clearBindings()
+                    }
+                }
+                // 40,000 materialised prefs rows (dense orders after reorders), some hidden, 300 moved into g:7.
+                usePrepared(
+                    "INSERT INTO channel_prefs(playlist_id, stable_key, hidden, watch_count, updated_at, custom_sort_index) " +
+                        "SELECT ?, 'k' || n, (n % 50 = 0), 0, 1, n FROM (WITH RECURSIVE r(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM r WHERE n < 39999) SELECT n FROM r)",
+                ) { st -> st.bindLong(1, bp); st.step() }
+                usePrepared("UPDATE channel_prefs SET custom_group_key = 'g:7', custom_sort_index = NULL WHERE playlist_id = ? AND stable_key IN (SELECT 'k' || (6000 + n * 97) FROM (WITH RECURSIVE r(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM r WHERE n < 299) SELECT n FROM r))") { st ->
+                    st.bindLong(1, bp); st.step()
+                }
+            }
+            val access = ParentalAccess.LOCKED_AUTO
+            val facts = big.repo.groupFacts(bp, access)
+            assertEquals(2_000, facts.size)
+            assertEquals(20, facts.count { it.lockedOut })
+            p90("Phone: groupFacts, 2,000 groups", 20.0) { big.repo.groupFacts(bp, access) }
+
+            var n = 0
+            p90("Phone: PlaceChannels in a 5,000-channel group", 150.0, runs = 10) {
+                val k = "k${(n++ * 37) % 5_000}"
+                val r = big.repo.write(EditorWrite.PlaceChannels(bp, "g:0", listOf(k), afterKey = null, beforeKey = "k${4_000 + n % 500}"), access, app.thebox.core.editor.WriteOrigin.PHONE)
+                assertTrue("$r", r is WriteResult.Done)
+            }
+            p90("Phone: PlaceGroups over 2,000 groups", 150.0, runs = 10) {
+                val r = big.repo.write(EditorWrite.PlaceGroups(bp, listOf("g:${1 + n++ % 1_500}"), afterKey = "g:3", beforeKey = null), access, app.thebox.core.editor.WriteOrigin.PHONE)
+                assertTrue("$r", r is WriteResult.Done)
+            }
+            assertTrue(big.db.read { queryLong("SELECT COUNT(*) FROM channel_prefs WHERE playlist_id = $bp") } >= 40_000)
+            p90("S13 proxy: one prefs-signature scan, ≥ 40,000 prefs rows", 25.0, runs = 10) {
+                app.thebox.data.guide.GuideQueries.prefsSignature(big.db, withRecentCount = false)
+            }
+            assertTrue(over.joinToString("\n"), over.isEmpty())
+        } finally {
+            big.close()
         }
     }
 }

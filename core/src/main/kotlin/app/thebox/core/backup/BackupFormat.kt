@@ -53,6 +53,8 @@ object BackupCounts {
     const val REMINDERS = "reminders"
     const val EPG_MAPPINGS = "epg_mappings"
     const val HIDE_RULES = "hide_rules"
+    /** (Phone editor WP-B, docs/design/m6-phone-editor.md §3.5) `custom_group` records; additive (older readers ignore it). */
+    const val CUSTOM_GROUPS = "custom_groups"
 }
 
 /** `TheBox-backup-2026-10-16-1402.thebox` / `TheBox-auto-2026-10-16.thebox` (§3.10.1, §3.10.5). */

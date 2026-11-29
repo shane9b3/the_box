@@ -233,7 +233,8 @@ class SourceSetupImpl @Inject constructor(
         val now = clock.now()
         db.writeTransaction {
             val keys = LinkedHashSet<String>()
-            usePrepared("SELECT group_key FROM channel_group WHERE playlist_id = ? AND kind = 0") { st ->
+            // (docs/design/m6-phone-editor.md §3.2) The review is about provider groups: custom ones are left alone.
+            usePrepared("SELECT group_key FROM channel_group WHERE playlist_id = ? AND kind = 0 AND custom = 0") { st ->
                 st.bindLong(1, playlistId)
                 while (st.step()) keys += st.getText(0)
             }

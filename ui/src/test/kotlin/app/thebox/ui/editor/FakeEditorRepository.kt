@@ -121,9 +121,15 @@ class FakeEditorRepository : ChannelEditorRepository {
     override suspend fun locate(playlistId: Long, list: EditorList, filter: EditorFilter, access: ParentalAccess, number: Int): Int? =
         base(list).indexOfFirst { it.number == number }.takeIf { it >= 0 }
 
-    // (Phone editor commit 0) The PHONE origin and groupFacts are not modelled here.
-    override suspend fun write(write: EditorWrite, access: ParentalAccess, origin: app.thebox.core.editor.WriteOrigin): WriteResult = write(write, access)
-    override suspend fun groupFacts(playlistId: Long, access: ParentalAccess): List<app.thebox.core.editor.GroupFact> = emptyList()
+    /** (Phone editor WP-D) The origin of each write that came through the 3-arg form, in order. */
+    val origins = ArrayList<app.thebox.core.editor.WriteOrigin>()
+    override suspend fun write(write: EditorWrite, access: ParentalAccess, origin: app.thebox.core.editor.WriteOrigin): WriteResult {
+        origins += origin
+        return write(write, access)
+    }
+    /** (Phone editor WP-D) `groupFacts` mirrors [groupRows]: every group, in order, locked-out under a locked [access]. */
+    override suspend fun groupFacts(playlistId: Long, access: ParentalAccess): List<app.thebox.core.editor.GroupFact> =
+        groupRows.map { app.thebox.core.editor.GroupFact(it.groupKey, it.name, it.custom, it.hidden || it.ruleHidden, locked(access) && it.locked) }
 
     override suspend fun write(write: EditorWrite, access: ParentalAccess): WriteResult {
         writes += write
@@ -147,7 +153,8 @@ class FakeEditorRepository : ChannelEditorRepository {
         fun group(
             key: String, name: String = key, channels: Int = 0, hiddenChannels: Int = 0, hidden: Boolean = false,
             ruleHidden: Boolean = false, locked: Boolean = false, adult: Boolean = false, notProtected: Boolean = false,
-        ) = EditorGroupRow(key, name, name, channels, hiddenChannels, hidden, ruleHidden, locked, adult, notProtected, renamed = false, customOrder = false)
+            custom: Boolean = false,
+        ) = EditorGroupRow(key, name, name, channels, hiddenChannels, hidden, ruleHidden, locked, adult, notProtected, renamed = false, customOrder = false, custom = custom)
 
         fun channel(
             key: String, name: String, number: Int?, hidden: Boolean = false, ruleHidden: Boolean = false, rulePattern: String? = null,

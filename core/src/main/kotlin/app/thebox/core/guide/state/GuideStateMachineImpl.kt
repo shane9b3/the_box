@@ -2071,6 +2071,17 @@ class GuideStateMachineImpl(
             // new one added): move to the startup source of what is listed now instead of keeping All(<old id>). With
             // nothing listed yet, stay put; the empty state shows and the next Sources lands here again.
             initialSource(entries)?.let { applySource(it) }
+        } else {
+            // (Phone editor §4, review S8) The current group left the Sources (hidden, emptied or a custom group deleted,
+            // e.g. from the phone) while its playlist's All channels are still listed: move to All with the tuned row
+            // focused (it falls back to the first row when that row is not in the playlist's All).
+            val src = lineup?.source ?: requestedSource
+            if (src is GuideSource.Group && entries.none { it.source == src } &&
+                entries.any { it.section == SourceSection.ALL && it.source == GuideSource.All(src.playlistId) }
+            ) {
+                u = u.copy(zone = Zone.GRID)
+                applySource(GuideSource.All(src.playlistId), focusRowId = tuned.rowId.takeIf { tuned.identity?.playlistId == src.playlistId } ?: -1L)
+            }
         }
         // (M5, §3.9.5) After a relock, a locked current group moves to All channels of its playlist at now. The flag stays
         // until the re-queried entries show the group locked (an answer still in flight from OPEN lists it unlocked).

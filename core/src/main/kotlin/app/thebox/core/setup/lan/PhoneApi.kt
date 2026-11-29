@@ -46,10 +46,31 @@ class PhoneApi(
      * listed shares), shown on the phone. Never a credential. Ignored for every other purpose.
      */
     private val folderContext: PhoneContext? = null,
-    /** (Phone editor commit 0, docs/design/m6-phone-editor.md §6) The CHANNEL_EDITOR handler of `/api/ed/`; not routed yet (WP-A). */
-    @Suppress("unused") private val editor: app.thebox.core.phoneeditor.PhoneEditorHandler? = null,
+    /**
+     * (Phone editor, docs/design/m6-phone-editor.md §6) The CHANNEL_EDITOR handler of `/api/ed/`; null → those
+     * endpoints answer 503 `not_ready`. Ignored for every other purpose.
+     */
+    private val editor: app.thebox.core.phoneeditor.PhoneEditorHandler? = null,
 ) : LanHandler {
     private class Offer(val file: File, val contentType: String)
+
+    /** (Phone editor, B5) Set by the TV's graceful stop: `/api/state` answers 410 with this `why` from then on. */
+    @Volatile private var editorEndedWhy: String? = null
+
+    /** (Phone editor, B5) The TV's "Stop phone editing": later editor answers and `/api/state` are 410 `{error, why}`. */
+    fun editorEnding(why: String) {
+        editorEndedWhy = why
+        editor?.ending(why)
+    }
+
+    /** (Phone editor) The session stops: the editor's collectors go, its queued writes answer 410. */
+    fun closeEditor() {
+        try {
+            editor?.close()
+        } catch (e: RuntimeException) {
+            BoxLog.w(TAG, "editor close failed: ${e.javaClass.simpleName}")
+        }
+    }
 
     private val offers = ConcurrentHashMap<String, Offer>()
     @Volatile private var tv: String = TV_WAITING
@@ -116,16 +137,22 @@ class PhoneApi(
             path == "/app.css" && request.isGet -> asset("app.css")
             path == "/pair" && request.method == "POST" -> pairWithCode(request)
             path.startsWith("/s/") && request.isGet -> pairWithToken(request, path.removePrefix("/s/"))
-            path == "/app" && request.isGet -> gated(request, page = true) { asset("app.html") }
+            // (Phone editor §6) Pairing keeps redirecting to /app; an editor session gets the editor page there.
+            path == "/app" && request.isGet -> gated(request, page = true) { asset(if (purpose == PhonePurpose.CHANNEL_EDITOR) "editor.html" else "app.html") }
             path == "/app.js" && request.isGet -> gated(request) { asset("app.js") }
-            path == "/api/state" && request.isGet -> gated(request) { json(200, state()) }
+            path == "/editor.js" && request.isGet -> gated(request) { onlyFor(PhonePurpose.CHANNEL_EDITOR) { asset("editor.js") } }
+            path == "/editor-core.js" && request.isGet -> gated(request) { onlyFor(PhonePurpose.CHANNEL_EDITOR) { asset("editor-core.js") } }
+            path.startsWith("/api/ed/") -> gated(request) { onlyFor(PhonePurpose.CHANNEL_EDITOR) { editorApi(request) } }
+            path == "/api/state" && request.isGet -> gated(request) { stateAnswer() }
             path == "/api/xtream" && request.method == "POST" -> gated(request) { onlyFor(PhonePurpose.SETUP) { xtream(request) } }
             path == "/api/m3u" && request.method == "POST" -> gated(request) { onlyFor(PhonePurpose.SETUP) { m3u(request) } }
             path == "/api/link" && request.method == "POST" -> gated(request) { onlyFor(PhonePurpose.SETUP) { link(request) } }
             path == "/api/upload" && request.method == "POST" -> gated(request) { upload(request) }
             path == "/api/passphrase" && request.method == "POST" ->
                 gated(request) { onlyFor(PhonePurpose.SETUP, PhonePurpose.RESTORE, PhonePurpose.BACKUP_DOWNLOAD) { passphrase(request) } }
-            path.startsWith("/api/download/") && request.isGet -> gated(request) { download(path.removePrefix("/api/download/")) }
+            // S15: only the download purposes serve offered files.
+            path.startsWith("/api/download/") && request.isGet ->
+                gated(request) { onlyFor(PhonePurpose.BACKUP_DOWNLOAD, PhonePurpose.LOGS_DOWNLOAD) { download(path.removePrefix("/api/download/")) } }
             path == "/api/network-folder" && request.method == "POST" ->
                 gated(request) { onlyFor(PhonePurpose.NETWORK_FOLDER) { networkFolder(request) } }
             else -> text(404, "Not found")
@@ -173,6 +200,17 @@ class PhoneApi(
     private inline fun onlyFor(vararg purposes: PhonePurpose, block: () -> HttpResponse): HttpResponse =
         if (purpose in purposes) block() else json(409, error("not expected"))
 
+    private fun editorApi(request: HttpRequest): HttpResponse =
+        editor?.handle(request) ?: json(503, error(app.thebox.core.phoneeditor.PhoneEditorWire.E_NOT_READY))
+
+    private fun stateAnswer(): HttpResponse {
+        val why = editorEndedWhy
+        if (why != null) {
+            return json(410, buildJsonObject { put("error", app.thebox.core.phoneeditor.PhoneEditorWire.E_ENDED); put("why", why) })
+        }
+        return json(200, state())
+    }
+
     private fun state(): JsonObject = buildJsonObject {
         put("purpose", purpose.name)
         put("tv", tv)
@@ -187,6 +225,8 @@ class PhoneApi(
             },
         )
         put("uploadMaxBytes", uploadMaxBytes)
+        // (Phone editor §5.5) `{"version":N,"playlistId":id,"pinSet":b}`: the phone reopens when the version moves.
+        if (purpose == PhonePurpose.CHANNEL_EDITOR) editor?.let { put("editor", it.stateJson()) }
         if (purpose == PhonePurpose.NETWORK_FOLDER) {
             // §7.4 mirroring: what the TV knows and the outcome; never the password, never the full user name.
             val c = folderContext

@@ -53,6 +53,11 @@ data class EditorChannelRow(
      * channels with no event" switch, not by a user rule ([rulePattern] is then null): the menu says `D_NO_EVENT`.
      */
     val noEvent: Boolean = false,
+    /**
+     * (Phone editor WP-A, additive; docs/design/m6-phone-editor.md §5.2 `C.g`) The shown name of the channel's effective
+     * group (moved-in group, else the provider group): the phone's All / Find rows show it. Null when not loaded.
+     */
+    val groupName: String? = null,
 )
 
 /** A paged window over an ordered list (§4): [count] rows, pages of [PAGE] loaded around the cursor. */

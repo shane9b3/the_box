@@ -6,6 +6,7 @@ import app.thebox.core.common.SourceError
 import app.thebox.core.editor.EditorFilter
 import app.thebox.core.editor.EditorList
 import app.thebox.core.editor.EditorWrite
+import app.thebox.core.editor.WriteOrigin
 import app.thebox.core.editor.WriteResult
 import app.thebox.core.parental.LockoutPolicy
 import app.thebox.core.parental.ParentalAccess
@@ -87,6 +88,24 @@ class EditorWorld : AutoCloseable {
         keysOf(repo.channels(p, list, filter, access).ids)
 
     suspend fun write(w: EditorWrite, access: ParentalAccess = ParentalAccess.OPEN): WriteResult = repo.write(w, access)
+
+    /** (Phone editor) A [WriteOrigin.PHONE] write. */
+    suspend fun phone(w: EditorWrite, access: ParentalAccess = ParentalAccess.OPEN): WriteResult = repo.write(w, access, WriteOrigin.PHONE)
+
+    /** (Phone editor) A new custom group key (deterministic per world). */
+    private var customSeq = 0
+    fun customKey(): String = app.thebox.core.identity.GroupKeys.newCustom { b -> b.fill(0); b[9] = (++customSeq).toByte() }
+
+    /** The playlist's LIVE group keys in the editor's order (every non-missing group). */
+    suspend fun groupOrder(): List<String> = repo.groups(p, true, ParentalAccess.OPEN).keys
+
+    /** A hide rule on [p] (target 0 = group name, 1 = channel name). */
+    suspend fun rule(pattern: String, groupName: Boolean = true, regex: Boolean = false, enabled: Boolean = true) =
+        db.exec(
+            "INSERT INTO hide_rule(playlist_id, target, pattern, is_regex, enabled, created_at) VALUES (?, ?, ?, ?, ?, 1)",
+            p, if (groupName) app.thebox.core.settings.tree.RuleTarget.GROUP_NAME.ordinal else app.thebox.core.settings.tree.RuleTarget.CHANNEL_NAME.ordinal,
+            pattern, if (regex) 1 else 0, if (enabled) 1 else 0,
+        )
 
     /** A `channel_prefs` column as text ("null" for NULL, "none" without a row). */
     suspend fun pref(key: String, column: String): String =

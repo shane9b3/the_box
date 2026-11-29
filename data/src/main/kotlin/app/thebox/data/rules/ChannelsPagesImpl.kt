@@ -38,6 +38,9 @@ import app.thebox.data.repo.writeTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -56,6 +59,8 @@ class ChannelsPagesImpl @Inject constructor(
     private val clock: WallClock,
     /** (M5 integration, WP-C §1.6a) Group locks go through the one parental write path. */
     private val controls: app.thebox.core.parental.ParentalControls = app.thebox.core.parental.ParentalControls.NONE,
+    /** (Phone editor §8.1, S4) The "Edit on your phone" row's value follows the phone session (phase and address only). */
+    private val phone: app.thebox.core.setup.lan.PhoneLink = NoPhoneLink,
 ) : SectionPages {
     /**
      * (Event channels WP-2, re-review E1) The empty-slot test of the "Hide channels with no event" switch
@@ -65,7 +70,15 @@ class ChannelsPagesImpl @Inject constructor(
 
     private val version = AtomicLong()
     private val _invalidations = MutableSharedFlow<SettingsRoute>(extraBufferCapacity = 8)
-    override val invalidations: Flow<SettingsRoute> = _invalidations.asSharedFlow()
+    /**
+     * The page edits invalidate; so does a change of the phone session's phase or paired address (S4: not every state
+     * emission, the state carries a ticking `lastRequestAtMs`). Cold: it runs only while the machine collects.
+     */
+    override val invalidations: Flow<SettingsRoute> = kotlinx.coroutines.flow.merge(
+        _invalidations.asSharedFlow(),
+        phone.state.map { it.purpose to (it.phase to it.pairedFrom) }.distinctUntilChanged().drop(1)
+            .map { SettingsRoute.Section(SectionId.CHANNELS) },
+    )
 
     @Volatile private var selected: Long? = null
     private val drafts = HashMap<Long, RuleDraft>()
@@ -163,7 +176,11 @@ class ChannelsPagesImpl @Inject constructor(
         val sel = selected?.takeIf { s -> playlists.any { it.id == s } } ?: playlists.firstOrNull()?.id
         selected = sel
         val summary = sel?.let { summary(it) } ?: ChannelsSummary()
-        return ChannelsPages.section(texts, advanced, v(), playlists, sel, summary, store.flow(GUIDE).value.openGuideOn)
+        val live = phone.state.value.takeIf {
+            it.purpose == app.thebox.core.settings.PhonePurpose.CHANNEL_EDITOR &&
+                (it.phase == app.thebox.core.setup.lan.ServerPhase.PAIRED || it.phase == app.thebox.core.setup.lan.ServerPhase.RECEIVED)
+        }?.pairedFrom
+        return ChannelsPages.section(texts, advanced, v(), playlists, sel, summary, store.flow(GUIDE).value.openGuideOn, phoneEditorFrom = live)
     }
 
     private suspend fun summary(pid: Long): ChannelsSummary {
@@ -403,3 +420,13 @@ class ChannelsPagesImpl @Inject constructor(
  */
 private const val RULE_HIDDEN_COUNT = "SELECT COUNT(*) FROM channel c " + ChannelDao.EFFECTIVE_GROUP_JOINS +
     " WHERE c.playlist_id = ? AND c.missing_since IS NULL AND (c.rule_hidden = 1 OR COALESCE(g.rule_hidden, 0) = 1)"
+
+/** The phone link of tests and callers that have none: never started, never paired. */
+private object NoPhoneLink : app.thebox.core.setup.lan.PhoneLink {
+    override val state = kotlinx.coroutines.flow.MutableStateFlow(app.thebox.core.setup.lan.LanServerState(app.thebox.core.setup.lan.ServerPhase.CLOSED))
+    override val submissions: Flow<app.thebox.core.setup.lan.PhoneSubmission> = kotlinx.coroutines.flow.emptyFlow()
+    override fun start(purpose: app.thebox.core.settings.PhonePurpose, context: app.thebox.core.setup.lan.PhoneContext?) = Unit
+    override fun stop() = Unit
+    override fun offerDownload(name: String, path: String, contentType: String) = Unit
+    override fun reportStatus(text: String, done: Boolean) = Unit
+}

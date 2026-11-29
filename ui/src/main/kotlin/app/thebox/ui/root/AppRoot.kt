@@ -237,6 +237,12 @@ fun AppRoot(
     settingsPhone: (@Composable (app.thebox.core.settings.SettingsRoute.PhoneSetup) -> Unit)? = null,
     /** (M6, docs/design/m6-channel-editor.md §2.0) The channel editor page for `SettingsRoute.ChannelEditor`. */
     settingsEditor: (@Composable (app.thebox.core.settings.SettingsRoute.ChannelEditor) -> Unit)? = null,
+    /**
+     * (Phone editor §8.3) The "Phone editing" chip slot: a sibling after the toast, never an ancestor of `VideoLayer`. The
+     * root only says where it goes and the two facts it knows (the hole is full screen / the phone page is shown); the
+     * chip collects its own flow (S4).
+     */
+    phoneChip: (@Composable (modifier: Modifier, holeFull: Boolean, phoneRoute: Boolean) -> Unit)? = null,
     grid: @Composable (Modifier) -> Unit,
 ) {
     if (app.thebox.ui.guide.GuideDebugCounters.ENABLED) androidx.compose.runtime.SideEffect { app.thebox.ui.guide.GuideDebugCounters.bump(COMPOSITIONS_ROOT) } // U-S5
@@ -409,6 +415,11 @@ fun AppRoot(
         settingsUiFlow?.map { it.editor != null }?.distinctUntilChanged() ?: kotlinx.coroutines.flow.flowOf(false)
     }
     val editorOpen by editorOpenFlow.collectAsState(initial = false)
+    // (Phone editor §8.3) Only "is the phone page shown" reaches the root (the chip hides on its own page).
+    val phoneRouteFlow = remember(settingsUiFlow) {
+        settingsUiFlow?.map { it.route is app.thebox.core.settings.SettingsRoute.PhoneSetup }?.distinctUntilChanged() ?: kotlinx.coroutines.flow.flowOf(false)
+    }
+    val phoneRoute by phoneRouteFlow.collectAsState(initial = false)
     LaunchedEffect(editorOpen) { if (!editorOpen) requestSinkFocus(requester) }
     // (Settings panel §2.6, S10) The posted expand collector: a route that needs the whole canvas, reached outside a key.
     LaunchedEffect(settingsUiFlow, host.machine) { settingsUiFlow?.let { f -> collectPanelExpands(f, host.machine::dispatch) } }
@@ -506,6 +517,13 @@ fun AppRoot(
                     // U-L5 (code review 2026-10-16): the countdown reads the clock `lockedUntilMs` came from (DebugOverrides).
                     ui.pin?.let { app.thebox.ui.parental.PinPadView(it, nowMs = app.thebox.core.diag.DebugOverrides::nowMs) }
                     toast?.let { (_, text) -> ToastView(text, Modifier.align(Alignment.BottomStart).padding(start = PlayerUi.TOAST_L.dp, bottom = toastBottom.dp)) }
+                    // (Phone editor §8.3) Not over full-screen playback (a FULL hole, the sleeping screen, boot) nor on the
+                    // phone page; a flat pill, a sibling after HoleChrome (RootTreeRuleTest).
+                    phoneChip?.invoke(
+                        Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 64.dp),
+                        holeMode == HoleMode.FULL || screenOff || bootBlank,
+                        shown == ScreenMode.SETTINGS && phoneRoute,
+                    )
                 }
             }
         }

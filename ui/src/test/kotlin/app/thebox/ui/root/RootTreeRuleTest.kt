@@ -191,6 +191,51 @@ class RootTreeRuleTest {
         assertEquals("FULL → Settings → FULL: ${host.viewports}", listOf(Viewport.FULL), host.viewports.distinct())
     }
 
+    // ---- (Phone editor §8.3) the "Phone editing" chip slot
+
+    private val liveChip = kotlinx.coroutines.flow.MutableStateFlow<app.thebox.ui.setup.EditorChip?>(app.thebox.ui.setup.EditorChip(live = true))
+
+    private fun showWithChip(state: GuideUiState): FakeShellHost {
+        val host = FakeShellHost(FakeGuideStateMachine(state))
+        rule.setContent {
+            BoxTheme {
+                AppRoot(
+                    host, grid = { m -> Spacer(m.graphicsLayer()) },
+                    phoneChip = { m, holeFull, phoneRoute -> app.thebox.ui.setup.PhoneEditorChip(liveChip, holeFull, phoneRoute, m) },
+                )
+            }
+        }
+        rule.waitForIdle()
+        return host
+    }
+
+    /** The chip sits in the key sink, after the toast slot: a sibling of the video layer's own parent chain, never above the surface. */
+    @Test
+    fun phoneChipIsInsideTheKeySinkAndNeverAnAncestorOfTheVideoLayer() {
+        showWithChip(GuideUiState(tuned = playing()))
+        val chip = layoutOf(app.thebox.ui.setup.PHONE_EDITOR_CHIP_TAG)
+        val video = layoutOf(VIDEO_LAYER_TAG)
+        val sink = layoutOf(KEY_SINK_TAG)
+        assertFalse("not an ancestor of the video layer", ancestors(video).contains(chip))
+        assertTrue("a descendant of the key sink", ancestors(chip).contains(sink))
+        for (a in listOf(chip) + ancestors(chip).takeWhile { it !== video.parentInfo }) {
+            assertFalse("no layer-making modifier on the chip or its ancestors", a.getModifierInfo().any { mi -> LAYER_NAMES.any { mi.modifier::class.java.name.contains(it) } })
+        }
+        assertEquals("the video layer is still the root's first child", video.parentInfo, sink.parentInfo)
+    }
+
+    @Test
+    fun phoneChipIsNotDrawnOverFullScreenPlayback() {
+        showWithChip(GuideUiState(mode = ScreenMode.FULL, tuned = playing()))
+        rule.onNodeWithTag(app.thebox.ui.setup.PHONE_EDITOR_CHIP_TAG, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun phoneChipShowsOverTheGuide() {
+        showWithChip(GuideUiState(tuned = playing()))
+        rule.onNodeWithTag(app.thebox.ui.setup.PHONE_EDITOR_CHIP_TAG, useUnmergedTree = true).assertExists()
+    }
+
     /** Code review 2026-10-14, H-S8: HoleChrome has its own default layer, as a sibling (not an ancestor) of the video. */
     @Test
     fun holeChromeCarriesItsOwnLayerAsASibling() {

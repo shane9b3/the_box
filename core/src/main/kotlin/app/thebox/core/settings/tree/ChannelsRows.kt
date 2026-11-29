@@ -24,6 +24,8 @@ import app.thebox.core.settings.Visibility
 object ChannelsRows : RowSource {
     /** m6-channel-editor §3.1: the dedicated editor, the section's first row (SIMPLE). */
     val EDITOR = RowId("channels.editor")
+    /** (Phone editor, docs/design/m6-phone-editor.md §8.1) "Edit on your phone", right after [EDITOR]. */
+    val PHONE_EDITOR = RowId("channels.phone_editor")
     val PLAYLIST = RowId("channels.playlist")
     val GROUPS = RowId("channels.groups")
     val HIDDEN = RowId("channels.hidden")
@@ -36,6 +38,7 @@ object ChannelsRows : RowSource {
 
     override val rows: List<RowSpec> = listOf(
         RowSpec(EDITOR, SectionId.CHANNELS, Visibility.SIMPLE, EffectTiming.LIVE, "D"),
+        RowSpec(PHONE_EDITOR, SectionId.CHANNELS, Visibility.SIMPLE, EffectTiming.LIVE, "D"),
         RowSpec(PLAYLIST, SectionId.CHANNELS, Visibility.SIMPLE, EffectTiming.NONE, "D"),
         RowSpec(GROUPS, SectionId.CHANNELS, Visibility.SIMPLE, EffectTiming.LIVE, "D"),
         // Owner ruling Q3 (m6-channel-editor §3.1): advanced; the editor's "Show: Hidden only" does the job in simple view.
@@ -160,6 +163,8 @@ object ChannelsPages {
         selected: Long?,
         summary: ChannelsSummary,
         openGuideOn: OpenGuideOn,
+        /** (Phone editor §8.1) The paired phone's address while a CHANNEL_EDITOR session is live, else null. */
+        phoneEditorFrom: String? = null,
     ): PageModel {
         val route = SettingsRoute.Section(SectionId.CHANNELS)
         val pid = selected ?: return PageModel(route, t.get(BackupText.CHANNELS_TITLE), rows = emptyList(), version = version, placeholder = t.get(BackupText.NO_PLAYLIST))
@@ -167,6 +172,9 @@ object ChannelsPages {
         // m6-channel-editor §2.1, §3.1: the editor is the first row (for the playlist the chooser below selects).
         rows += SettingsRow(ChannelsRows.EDITOR, t.get(BackupText.CHANNELS_EDITOR), value = t.get(BackupText.CHANNELS_EDITOR_VALUE),
             kind = RowKind.Link(SettingsRoute.ChannelEditor(pid)))
+        rows += SettingsRow(ChannelsRows.PHONE_EDITOR, t.get(BackupText.CHANNELS_PHONE_EDITOR),
+            value = if (phoneEditorFrom != null) t.get(BackupText.CHANNELS_PHONE_EDITOR_VALUE_LIVE, phoneEditorFrom) else t.get(BackupText.CHANNELS_PHONE_EDITOR_VALUE),
+            kind = RowKind.Link(SettingsRoute.PhoneSetup(purpose = app.thebox.core.settings.PhonePurpose.CHANNEL_EDITOR, playlistId = pid)))
         if (playlists.size >= 2) {
             val idx = playlists.indexOfFirst { it.id == pid }.coerceAtLeast(0)
             rows += SettingsRow(ChannelsRows.PLAYLIST, t.get(BackupText.CHANNELS_PLAYLIST), value = playlists[idx].name,

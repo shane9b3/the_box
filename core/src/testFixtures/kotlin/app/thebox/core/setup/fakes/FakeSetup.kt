@@ -71,9 +71,14 @@ class FakePhoneLink : PhoneLink {
     override fun start(purpose: PhonePurpose, context: app.thebox.core.setup.lan.PhoneContext?) {
         started += purpose
         contexts += context
-        state.value = LanServerState(ServerPhase.WAITING, baseUrl = "http://192.168.1.20:47100", qrUrl = "http://192.168.1.20:47100/s/token", code = "123456")
+        state.value = LanServerState(ServerPhase.WAITING, baseUrl = "http://192.168.1.20:47100", qrUrl = "http://192.168.1.20:47100/s/token", code = "123456", purpose = purpose)
     }
     override fun stop() { stops++; state.value = LanServerState(ServerPhase.CLOSED) }
+    /** (Phone editor WP-D) How many stops asked for the graceful form (each also counts in [stops]). */
+    var gracefulStops = 0
+    override fun stop(graceful: Boolean) { if (graceful) gracefulStops++; stop() }
+    /** (Phone editor WP-D) A phone paired: the state a live CHANNEL_EDITOR session shows. */
+    fun pair(from: String = "192.168.1.23") { state.value = state.value.copy(phase = ServerPhase.PAIRED, pairedFrom = from) }
     override fun offerDownload(name: String, path: String, contentType: String) { offered += name }
     override fun reportStatus(text: String, done: Boolean) { statuses += text to done }
 }

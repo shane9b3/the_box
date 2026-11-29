@@ -11,11 +11,15 @@ import app.thebox.core.editor.EditorGroupRow
 import app.thebox.core.editor.EditorList
 import app.thebox.core.editor.EditorMoves
 import app.thebox.core.editor.EditorWrite
+import app.thebox.core.editor.GroupFact
+import app.thebox.core.editor.GroupNames
 import app.thebox.core.editor.GroupSort
 import app.thebox.core.editor.GroupTarget
 import app.thebox.core.editor.SelectionSummary
 import app.thebox.core.editor.WriteFailure
+import app.thebox.core.editor.WriteOrigin
 import app.thebox.core.editor.WriteResult
+import app.thebox.core.identity.GroupKeys
 import app.thebox.core.parental.ParentalAccess
 import app.thebox.core.parental.ParentalControls
 import app.thebox.core.settings.tree.RuleDraft
@@ -66,6 +70,13 @@ import javax.inject.Singleton
  * AllOf target is re-resolved inside it under the same access. Locks go through [controls] (the one parental write path),
  * which resolves an AllOf inside its own transaction. Unlock, Reset and a move out of a locked group are refused under
  * [ParentalControls.refusesLowering] (`REFUSED`). Logs carry no names, keys or queries.
+ *
+ * (docs/design/m6-phone-editor.md §3.4) A [WriteOrigin.PHONE] write is strict: Lock*, Reset*, Favorite, SetNumber, Sort*
+ * and Reorder* are REFUSED (the phone reorders with the anchor writes PlaceChannels / PlaceGroups); lowering is refused
+ * whenever [access] is locked (a PIN is set), whatever `refusesLowering()` says; channel and group keys locked out under
+ * [access] are dropped from every target, and a locked-out destination, anchor or Place group answers GONE, never
+ * REFUSED (review B3: no lock oracle). Custom groups (`channel_group.custom = 1`, key `u:…`) are made, renamed and
+ * deleted here (CreateGroup, RenameGroup, DeleteGroups).
  */
 @Singleton
 class ChannelEditorRepositoryImpl @Inject constructor(
@@ -93,7 +104,7 @@ class ChannelEditorRepositoryImpl @Inject constructor(
             for (chunk in keys.chunked(EditorQueries.CHUNK)) {
                 usePrepared(
                     "SELECT g.group_key, COALESCE(gp.custom_name, g.name), g.name, COALESCE(gp.hidden, 0), g.rule_hidden, gp.locked, g.is_adult, " +
-                        "gp.custom_name IS NOT NULL ${EditorQueries.GROUPS_FROM}" +
+                        "gp.custom_name IS NOT NULL, g.custom ${EditorQueries.GROUPS_FROM}" +
                         "WHERE g.playlist_id = ?1 AND g.kind = 0 AND g.group_key IN (${marks(chunk.size, 2)})",
                 ) { st ->
                     st.bindLong(1, playlistId)
@@ -103,11 +114,13 @@ class ChannelEditorRepositoryImpl @Inject constructor(
                         val adult = st.getLong(6) != 0L
                         val locked = explicit ?: (adult && access != ParentalAccess.LOCKED_MANUAL_ONLY)
                         val key = st.getText(0)
+                        // (Phone editor §3.2) A custom group's name is its own (`channel_group.name`): never "renamed".
+                        val custom = st.getLong(8) != 0L
                         facts[key] = EditorGroupRow(
-                            groupKey = key, name = st.getText(1), providerName = st.getText(2), channels = 0, hiddenChannels = 0,
+                            groupKey = key, name = st.getText(1), providerName = if (custom) st.getText(1) else st.getText(2), channels = 0, hiddenChannels = 0,
                             hidden = st.getLong(3) != 0L, ruleHidden = st.getLong(4) != 0L, locked = locked, adult = adult,
-                            notProtected = locked && access == ParentalAccess.FILTERED_NO_PIN, renamed = st.getLong(7) != 0L,
-                            customOrder = false,
+                            notProtected = locked && access == ParentalAccess.FILTERED_NO_PIN, renamed = !custom && st.getLong(7) != 0L,
+                            customOrder = false, custom = custom,
                         )
                     }
                 }
@@ -241,21 +254,29 @@ class ChannelEditorRepositoryImpl @Inject constructor(
 
     // ------------------------------------------------------------------------------------------------ writes
 
-    /** (Phone editor commit 0) Not implemented yet (WP-B, docs/design/m6-phone-editor.md §3.4). */
-    override suspend fun groupFacts(playlistId: Long, access: ParentalAccess): List<app.thebox.core.editor.GroupFact> = emptyList()
+    /** (docs/design/m6-phone-editor.md §3.4, N1) One statement, no counts, at most [GROUP_FACTS_MAX] rows. */
+    override suspend fun groupFacts(playlistId: Long, access: ParentalAccess): List<GroupFact> = withContext(io) {
+        db.read {
+            usePrepared(EditorQueries.GROUP_FACTS_SQL) { st ->
+                st.bindLong(1, playlistId); st.bindLong(2, EditorQueries.accessOrdinal(access)); st.bindLong(3, GROUP_FACTS_MAX.toLong())
+                buildList {
+                    while (st.step()) add(GroupFact(st.getText(0), st.getText(1), st.getLong(2) != 0L, st.getLong(3) != 0L, st.getLong(4) != 0L))
+                }
+            }
+        }
+    }
 
-    // (Phone editor commit 0) [origin] is not used yet; WP-B adds the PHONE rules (docs/design/m6-phone-editor.md §3.4).
-    override suspend fun write(write: EditorWrite, access: ParentalAccess, origin: app.thebox.core.editor.WriteOrigin): WriteResult = withContext(io) {
+    override suspend fun write(write: EditorWrite, access: ParentalAccess, origin: WriteOrigin): WriteResult = withContext(io) {
         try {
             try {
-                attempt(write, access, 0)
+                attempt(write, access, origin, 0)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (!busy(e)) throw e
                 BoxLog.w(TAG, "editor write busy; retrying once")
                 delay(BUSY_RETRY_DELAY_MS)
-                attempt(write, access, 1)
+                attempt(write, access, origin, 1)
             }
         } catch (e: CancellationException) {
             throw e
@@ -268,18 +289,39 @@ class ChannelEditorRepositoryImpl @Inject constructor(
     /** Test seam: called before each attempt (0, then 1 on the busy retry); a throw stands for the driver's. */
     internal var beforeAttempt: (suspend (Int) -> Unit)? = null
 
-    private suspend fun attempt(write: EditorWrite, access: ParentalAccess, n: Int): WriteResult {
+    private suspend fun attempt(write: EditorWrite, access: ParentalAccess, origin: WriteOrigin, n: Int): WriteResult {
         beforeAttempt?.invoke(n)
-        return run(write, access)
+        return run(write, access, origin)
     }
 
-    private suspend fun run(write: EditorWrite, access: ParentalAccess): WriteResult {
+    /** The rules a write runs under (§3.4): the origin, and whether lowering protection is refused. */
+    private inner class Rules(val access: ParentalAccess, origin: WriteOrigin) {
+        val phone = origin == WriteOrigin.PHONE
+
+        /** PHONE with a PIN set (a locked access) refuses lowering whatever the TV's session says; else the TV rule. */
+        suspend fun refusesLowering(): Boolean =
+            (phone && (access == ParentalAccess.LOCKED_AUTO || access == ParentalAccess.LOCKED_MANUAL_ONLY)) || controls.refusesLowering()
+
+        /** Group keys this write may not address (locked out under [access]); none for a TV write. */
+        suspend fun lockedOutGroups(conn: PooledConnection, pid: Long): Set<String> =
+            if (phone) EditorQueries.lockedOutGroups(conn, pid, access) else emptySet()
+
+        suspend fun groupLockedOut(conn: PooledConnection, pid: Long, key: String): Boolean =
+            phone && EditorQueries.groupLockedOut(conn, pid, key, access)
+
+        suspend fun keys(conn: PooledConnection, pid: Long, target: ChannelTarget): List<String> =
+            EditorQueries.resolveKeys(conn, pid, target, access, dropLockedOut = phone)
+    }
+
+    private suspend fun run(write: EditorWrite, access: ParentalAccess, origin: WriteOrigin): WriteResult {
         val pid = write.playlistId
         val now = clock.now()
+        val rules = Rules(access, origin)
+        if (rules.phone && phoneRefuses(write)) return REFUSED
         return when (write) {
-            is EditorWrite.HideChannels -> hideChannels(pid, write.target, write.hidden, access, now)
+            is EditorWrite.HideChannels -> hideChannels(pid, write.target, write.hidden, rules, now)
             is EditorWrite.HideGroups -> db.writeTransaction {
-                val keys = groupTargetKeys(this, pid, write.target)
+                val keys = groupTargetKeys(this, pid, write.target, rules)
                 if (keys.isEmpty()) return@writeTransaction GONE
                 forEachBound(EditorQueries.UPSERT_GROUP_HIDDEN, keys) { k -> bindLong(1, pid); bindText(2, k); bindLong(3, if (write.hidden) 1 else 0); bindLong(4, now) }
                 val skipped = if (write.hidden) 0 else countGroups(this, pid, keys, "g.rule_hidden = 1")
@@ -294,24 +336,18 @@ class ChannelEditorRepositoryImpl @Inject constructor(
             }
             is EditorWrite.LockGroups -> {
                 if (!write.locked && controls.refusesLowering()) return REFUSED
-                val keys = db.read { groupTargetKeys(this, pid, write.target) }
+                val keys = db.read { groupTargetKeys(this, pid, write.target, rules) }
                 if (keys.isEmpty()) return GONE
                 controls.setGroupsLocked(pid, keys, write.locked)
                 WriteResult.Done(keys.size)
             }
-            is EditorWrite.MoveChannels -> moveChannels(pid, write.target, write.toGroupKey, access, now)
+            is EditorWrite.MoveChannels -> moveChannels(pid, write.target, write.toGroupKey, rules, now)
             is EditorWrite.ReorderChannels -> db.writeTransaction {
-                val full = EditorQueries.members(this, pid, write.groupKey).map { it.key }
                 val visible = visibleKeys(this, pid, write.groupKey, access)
                 val visibleSet = visible.toHashSet()
                 val block = write.block.filter { it in visibleSet }
                 if (block.isEmpty()) return@writeTransaction GONE
-                val spliced = EditorMoves.splice(visible, block, write.toIndex)
-                // Hidden-from-this-list members (missing, or locked out) keep their slots; the visible ones take the
-                // new order in the remaining slots.
-                var vi = 0
-                val order = full.map { if (it in visibleSet) spliced[vi++] else it }
-                rewriteChannelOrder(this, pid, order, now)
+                reorderVisible(this, pid, write.groupKey, visible, block, write.toIndex, now)
                 WriteResult.Done(block.size)
             }
             is EditorWrite.ReorderGroups -> db.writeTransaction {
@@ -377,6 +413,7 @@ class ChannelEditorRepositoryImpl @Inject constructor(
             }
             is EditorWrite.RenameChannel -> db.writeTransaction {
                 if (!channelExists(this, pid, write.stableKey)) return@writeTransaction GONE
+                if (rules.phone && rules.keys(this, pid, ChannelTarget.Keys(setOf(write.stableKey))).isEmpty()) return@writeTransaction GONE
                 exec(ChannelPrefsDao.UPSERT_CUSTOM_NAME) {
                     bindLong(1, pid); bindText(2, write.stableKey); bindLong(3, now)
                     val name = write.name?.trim()?.ifEmpty { null }
@@ -385,10 +422,11 @@ class ChannelEditorRepositoryImpl @Inject constructor(
                 WriteResult.Done(1)
             }
             is EditorWrite.RenameGroup -> db.writeTransaction {
-                if (!groupExists(this, pid, write.groupKey)) return@writeTransaction GONE
+                if (!groupExists(this, pid, write.groupKey) || rules.groupLockedOut(this, pid, write.groupKey)) return@writeTransaction GONE
+                if (isCustomGroup(this, pid, write.groupKey)) return@writeTransaction renameCustomGroup(this, pid, write.groupKey, write.name, now)
                 exec(GroupDao.UPSERT_GROUP_CUSTOM_NAME) {
                     bindLong(1, pid); bindLong(2, 0); bindText(3, write.groupKey)
-                    val name = write.name?.trim()?.ifEmpty { null }
+                    val name = if (rules.phone) GroupNames.clean(write.name) else write.name?.trim()?.ifEmpty { null }
                     if (name == null) bindNull(4) else bindText(4, name)
                     bindLong(5, now)
                 }
@@ -426,10 +464,39 @@ class ChannelEditorRepositoryImpl @Inject constructor(
                 forEachBound(EditorDao.RESET_CHANNEL, keys) { k -> bindLong(1, now); bindLong(2, pid); bindText(3, k) }
                 WriteResult.Done(keys.size)
             }
-            // (Phone editor commit 0) WP-B implements these (docs/design/m6-phone-editor.md §3.4).
-            is EditorWrite.CreateGroup, is EditorWrite.DeleteGroups, is EditorWrite.PlaceChannels, is EditorWrite.PlaceGroups -> REFUSED
+            is EditorWrite.CreateGroup -> createGroup(write, rules, now)
+            is EditorWrite.DeleteGroups -> deleteGroups(write, rules, now)
+            is EditorWrite.PlaceChannels -> db.writeTransaction {
+                // §3.4: a locked-out (or unknown) group → GONE; the coordinates are the group's visible members (the
+                // editor's list under [access]: missing and locked-out members keep their slots, as in ReorderChannels).
+                if (!groupExists(this, pid, write.groupKey) || EditorQueries.groupLockedOut(this, pid, write.groupKey, access)) return@writeTransaction GONE
+                val visible = visibleKeys(this, pid, write.groupKey, access)
+                val visibleSet = visible.toHashSet()
+                val block = write.block.distinct().filter { it in visibleSet }
+                if (block.isEmpty()) return@writeTransaction GONE
+                val inBlock = block.toHashSet()
+                val rest = visible.filter { it !in inBlock }
+                val i = EditorMoves.anchorIndex(rest, write.afterKey, write.beforeKey) ?: return@writeTransaction GONE
+                reorderVisible(this, pid, write.groupKey, visible, block, i, now)
+                WriteResult.Done(block.size)
+            }
+            is EditorWrite.PlaceGroups -> db.writeTransaction {
+                // §3.4: every non-missing group (hidden and locked-out ones keep their slots); a locked-out block key is
+                // dropped and a locked-out anchor counts as absent (GONE when no named anchor is left, never REFUSED).
+                val full = EditorQueries.groupKeys(this, pid).map { it.first }
+                val present = full.toHashSet()
+                val lockedOut = rules.lockedOutGroups(this, pid)
+                val block = write.block.distinct().filter { it in present && it !in lockedOut }
+                if (block.isEmpty()) return@writeTransaction GONE
+                val inBlock = block.toHashSet()
+                val rest = full.filter { it !in inBlock }
+                val i = EditorMoves.anchorIndex(rest, write.afterKey?.absentIf(lockedOut), write.beforeKey?.absentIf(lockedOut))
+                    ?: return@writeTransaction GONE
+                rewriteGroupOrder(this, pid, EditorMoves.splice(full, block, i), now)
+                WriteResult.Done(block.size)
+            }
             is EditorWrite.ResetGroups -> db.writeTransaction {
-                val keys = groupTargetKeys(this, pid, write.target)
+                val keys = groupTargetKeys(this, pid, write.target, rules)
                 if (keys.isEmpty()) return@writeTransaction GONE
                 if (controls.refusesLowering() && countGroups(this, pid, keys, "gp.locked = 1") > 0) return@writeTransaction REFUSED
                 // GroupDao.deletePrefs: hidden, lock, order and name. Moves into or out of the group stay (§3.5).
@@ -439,7 +506,8 @@ class ChannelEditorRepositoryImpl @Inject constructor(
         }
     }
 
-    private suspend fun hideChannels(pid: Long, target: ChannelTarget, hidden: Boolean, access: ParentalAccess, now: Long): WriteResult = db.writeTransaction {
+    private suspend fun hideChannels(pid: Long, target: ChannelTarget, hidden: Boolean, rules: Rules, now: Long): WriteResult = db.writeTransaction {
+        val access = rules.access
         if (target is ChannelTarget.AllOf && target.except.isEmpty()) {
             // One aggregate over the same list statement (no key list held), then the one upsert (data review 2026-10-18).
             val c = EditorQueries.listSql(pid, target.list, access, listOf(EditorQueries.COL_KEY, EditorQueries.COL_HIDDEN, EditorQueries.COL_LOCKED_OUT, EditorQueries.COL_RULE))
@@ -454,7 +522,7 @@ class ChannelEditorRepositoryImpl @Inject constructor(
             }
             return@writeTransaction WriteResult.Done(n, skippedByRule = if (hidden) 0 else rule)
         }
-        val keys = EditorQueries.resolveKeys(this, pid, target, access)
+        val keys = rules.keys(this, pid, target)
         if (keys.isEmpty()) return@writeTransaction GONE
         forEachBound(ChannelPrefsDao.UPSERT_HIDDEN, keys) { k -> bindLong(1, pid); bindText(2, k); bindLong(3, if (hidden) 1 else 0); bindLong(4, now) }
         WriteResult.Done(keys.size, skippedByRule = if (hidden) 0 else countRuleHidden(this, pid, keys))
@@ -465,14 +533,15 @@ class ChannelEditorRepositoryImpl @Inject constructor(
      * custom order: its provider order is materialised densely first (which freezes it; Sort › Provider order undoes it),
      * then the moved channels follow. A move to a channel's own provider group writes NULL group and NULL order.
      */
-    private suspend fun moveChannels(pid: Long, target: ChannelTarget, toKey: String, access: ParentalAccess, now: Long): WriteResult = db.writeTransaction {
-        if (!groupExists(this, pid, toKey)) return@writeTransaction GONE
-        val keys = EditorQueries.resolveKeys(this, pid, target, access)
+    private suspend fun moveChannels(pid: Long, target: ChannelTarget, toKey: String, rules: Rules, now: Long): WriteResult = db.writeTransaction {
+        // (Phone editor §3.4, B3) A locked-out destination behaves as absent: GONE.
+        if (!groupExists(this, pid, toKey) || rules.groupLockedOut(this, pid, toKey)) return@writeTransaction GONE
+        val keys = rules.keys(this, pid, target)
         if (keys.isEmpty()) return@writeTransaction GONE
         val info = EditorQueries.targetInfo(this, pid, keys)
         // C-B2 (data review 2026-10-18): a move that would leave a locked channel unlocked lowers protection (out of a
         // locked group, or an adult channel into a group whose lock was turned off). Locked to locked is fine.
-        if (controls.refusesLowering()) {
+        if (rules.refusesLowering()) {
             val target = EditorQueries.groupLockFacts(this, pid, toKey) ?: return@writeTransaction GONE
             if (info.values.any { it.lockedNow && !it.lockedIn(target.first, target.second) }) return@writeTransaction REFUSED
         }
@@ -526,7 +595,143 @@ class ChannelEditorRepositoryImpl @Inject constructor(
         WriteResult.Done(add.size)
     }
 
+    /** (Phone editor §3.4) The ops a phone may never run (the phone reorders with Place*; it never locks, resets, sorts, favourites or numbers). */
+    private fun phoneRefuses(write: EditorWrite): Boolean = when (write) {
+        is EditorWrite.LockChannels, is EditorWrite.LockGroups, is EditorWrite.ResetChannels, is EditorWrite.ResetGroups,
+        is EditorWrite.Favorite, is EditorWrite.SetNumber, is EditorWrite.SortChannels, is EditorWrite.SortGroups,
+        is EditorWrite.ReorderChannels, is EditorWrite.ReorderGroups -> true
+        is EditorWrite.HideChannels, is EditorWrite.HideGroups, is EditorWrite.MoveChannels, is EditorWrite.RenameChannel,
+        is EditorWrite.RenameGroup, is EditorWrite.CreateGroup, is EditorWrite.DeleteGroups, is EditorWrite.PlaceChannels,
+        is EditorWrite.PlaceGroups -> false
+    }
+
+    /**
+     * (Phone editor §3.1, §3.4, S7, S14) A custom group: inserted with a `sort_index` below every LIVE group of the playlist
+     * (distinct and decreasing, so under provider order the newest leads with no tie). The group order is rewritten only
+     * when [EditorWrite.CreateGroup.beforeKey] is set or the playlist already has a custom group order (otherwise the
+     * provider order stays unfrozen). A group-name hide rule that matches the name hides it at once ([WriteResult.Done.ruleHidden]).
+     * A unique-key conflict throws (→ STORAGE; the API retries with a new key).
+     */
+    private suspend fun createGroup(write: EditorWrite.CreateGroup, rules: Rules, now: Long): WriteResult {
+        val pid = write.playlistId
+        val name = GroupNames.clean(write.name)
+        if (!GroupKeys.isCustom(write.groupKey) || name == null) return REFUSED
+        return db.writeTransaction {
+            if (queryLong("SELECT COUNT(*) FROM playlist WHERE id = ?") { bindLong(1, pid) } == 0L) return@writeTransaction GONE
+            exec(
+                "INSERT INTO channel_group(playlist_id, kind, group_key, name, sort_index, is_adult, missing_since, rule_hidden, custom) " +
+                    "VALUES (?1, 0, ?2, ?3, (SELECT COALESCE(MIN(sort_index), 0) FROM channel_group WHERE playlist_id = ?1 AND kind = 0) - 1, 0, NULL, 0, 1)",
+            ) { bindLong(1, pid); bindText(2, write.groupKey); bindText(3, name) }
+            val customOrder = queryLong("SELECT COUNT(*) FROM group_prefs WHERE playlist_id = ? AND kind = 0 AND custom_sort_index IS NOT NULL") { bindLong(1, pid) } > 0
+            if (write.beforeKey != null || customOrder) {
+                val full = EditorQueries.groupKeys(this, pid).map { it.first }
+                val rest = full.filter { it != write.groupKey }
+                // beforeKey null = first (the contract); an absent or locked-out anchor also puts it first.
+                val before = write.beforeKey?.absentIf(rules.lockedOutGroups(this, pid))
+                val i = if (before == null) 0 else EditorMoves.anchorIndex(rest, null, before) ?: 0
+                rewriteGroupOrder(this, pid, EditorMoves.splice(full, listOf(write.groupKey), i), now)
+            }
+            WriteResult.Done(1, ruleHidden = applyGroupRule(this, pid, write.groupKey, name))
+        }
+    }
+
+    /**
+     * (Phone editor §3.4, S9) Deletes custom groups; their members go back to their provider groups (`custom_group_key` and
+     * the custom group's `custom_sort_index` cleared), the groups' prefs and rows go. Non-custom and locked-out keys are
+     * ignored (none left → GONE). While lowering is refused, a member that is locked now and would not be locked in its
+     * provider group (ungrouped when that group was purged: its own lock only) refuses the whole delete.
+     */
+    private suspend fun deleteGroups(write: EditorWrite.DeleteGroups, rules: Rules, now: Long): WriteResult {
+        val pid = write.playlistId
+        if (write.keys.isEmpty()) return GONE
+        return db.writeTransaction {
+            val lockedOut = rules.lockedOutGroups(this, pid)
+            val keys = ArrayList<String>()
+            for (chunk in write.keys.toList().chunked(EditorQueries.CHUNK)) {
+                usePrepared("SELECT group_key FROM channel_group WHERE playlist_id = ?1 AND kind = 0 AND custom = 1 AND group_key IN (${marks(chunk.size, 2)}) ORDER BY id") { st ->
+                    st.bindLong(1, pid); chunk.forEachIndexed { i, k -> st.bindText(i + 2, k) }
+                    while (st.step()) st.getText(0).let { if (it !in lockedOut) keys += it }
+                }
+            }
+            if (keys.isEmpty()) return@writeTransaction GONE
+            if (rules.refusesLowering()) {
+                val members = ArrayList<String>()
+                for (chunk in keys.chunked(EditorQueries.CHUNK)) {
+                    usePrepared("SELECT stable_key FROM channel_prefs WHERE playlist_id = ?1 AND custom_group_key IN (${marks(chunk.size, 2)})") { st ->
+                        st.bindLong(1, pid); chunk.forEachIndexed { i, k -> st.bindText(i + 2, k) }
+                        while (st.step()) members += st.getText(0)
+                    }
+                }
+                val info = EditorQueries.targetInfo(this, pid, members)
+                val facts = HashMap<String, Pair<Boolean?, Boolean>?>()
+                for (t in info.values) {
+                    if (!t.lockedNow) continue
+                    val home = t.providerKey?.let { k -> facts.getOrPut(k) { EditorQueries.groupLockFacts(this, pid, k) } }
+                    val lockedAtHome = if (home == null) t.lockedIn(null, false) else t.lockedIn(home.first, home.second)
+                    if (!lockedAtHome) return@writeTransaction REFUSED
+                }
+            }
+            for (chunk in keys.chunked(EditorQueries.CHUNK)) {
+                exec("UPDATE channel_prefs SET custom_group_key = NULL, custom_sort_index = NULL, updated_at = ?2 WHERE playlist_id = ?1 AND custom_group_key IN (${marks(chunk.size, 3)})") {
+                    bindLong(1, pid); bindLong(2, now); chunk.forEachIndexed { i, k -> bindText(i + 3, k) }
+                }
+                exec("DELETE FROM group_prefs WHERE playlist_id = ?1 AND kind = 0 AND group_key IN (${marks(chunk.size, 2)})") {
+                    bindLong(1, pid); chunk.forEachIndexed { i, k -> bindText(i + 2, k) }
+                }
+                exec("DELETE FROM channel_group WHERE playlist_id = ?1 AND kind = 0 AND custom = 1 AND group_key IN (${marks(chunk.size, 2)})") {
+                    bindLong(1, pid); chunk.forEachIndexed { i, k -> bindText(i + 2, k) }
+                }
+            }
+            WriteResult.Done(keys.size)
+        }
+    }
+
+    /** (Phone editor §3.4) RenameGroup on a custom key renames the row itself; a name that cleans to nothing changes nothing. */
+    private suspend fun renameCustomGroup(conn: PooledConnection, pid: Long, key: String, raw: String?, now: Long): WriteResult {
+        val name = GroupNames.clean(raw) ?: return WriteResult.Done(0)
+        conn.exec("UPDATE channel_group SET name = ? WHERE playlist_id = ? AND kind = 0 AND group_key = ? AND custom = 1") { bindText(1, name); bindLong(2, pid); bindText(3, key) }
+        conn.exec("UPDATE group_prefs SET custom_name = NULL, updated_at = ? WHERE playlist_id = ? AND kind = 0 AND group_key = ? AND custom_name IS NOT NULL") {
+            bindLong(1, now); bindLong(2, pid); bindText(3, key)
+        }
+        return WriteResult.Done(1, ruleHidden = applyGroupRule(conn, pid, key, name))
+    }
+
+    /**
+     * (Phone editor §3.4, S14) The group half of the hide-rule pass for one custom row: `rule_hidden` = whether a
+     * group-name rule matches [name] (only group-name rules set a group's flag, so this is what the next pass computes).
+     * Returns the matching pattern.
+     */
+    private suspend fun applyGroupRule(conn: PooledConnection, pid: Long, key: String, name: String): String? {
+        val pattern = RuleHiddenPass.groupRule(conn, pid, name)
+        conn.exec("UPDATE channel_group SET rule_hidden = ? WHERE playlist_id = ? AND kind = 0 AND group_key = ? AND rule_hidden != ?") {
+            val v = if (pattern != null) 1L else 0L
+            bindLong(1, v); bindLong(2, pid); bindText(3, key); bindLong(4, v)
+        }
+        return pattern
+    }
+
+    private suspend fun isCustomGroup(conn: PooledConnection, pid: Long, key: String): Boolean =
+        GroupKeys.isCustom(key) &&
+            conn.queryLong("SELECT COUNT(*) FROM channel_group WHERE playlist_id = ? AND kind = 0 AND group_key = ? AND custom = 1") { bindLong(1, pid); bindText(2, key) } > 0
+
+    /** A locked-out anchor is treated as absent: a key no group has. */
+    private fun String.absentIf(lockedOut: Set<String>): String = if (this in lockedOut) ABSENT_KEY else this
+
     // ------------------------------------------------------------------------------------------------ helpers
+
+    /**
+     * The ReorderChannels body (§3.5), shared with PlaceChannels: [block] goes to [toIndex] of [visible] (the list's
+     * coordinates); members not in [visible] (missing, or locked out) keep their slots and the visible ones take the new
+     * order in the remaining slots; then the dense rewrite.
+     */
+    private suspend fun reorderVisible(conn: PooledConnection, pid: Long, groupKey: String, visible: List<String>, block: List<String>, toIndex: Int, now: Long) {
+        val full = EditorQueries.members(conn, pid, groupKey).map { it.key }
+        val visibleSet = visible.toHashSet()
+        val spliced = EditorMoves.splice(visible, block, toIndex)
+        var vi = 0
+        val order = full.map { if (it in visibleSet) spliced[vi++] else it }
+        rewriteChannelOrder(conn, pid, order, now)
+    }
 
     /** The dense rewrite of a group's channel order (`custom_sort_index` 0 … n − 1), one batch in the transaction. */
     private suspend fun rewriteChannelOrder(conn: PooledConnection, pid: Long, orderedKeys: List<String>, now: Long) {
@@ -551,12 +756,14 @@ class ChannelEditorRepositoryImpl @Inject constructor(
         }
     }
 
-    private suspend fun groupTargetKeys(conn: PooledConnection, pid: Long, target: GroupTarget): List<String> {
+    /** A group target's keys in the user's order; PHONE drops keys locked out under its access (§3.4). */
+    private suspend fun groupTargetKeys(conn: PooledConnection, pid: Long, target: GroupTarget, rules: Rules): List<String> {
         val all = EditorQueries.groupKeys(conn, pid)
+        val lockedOut = rules.lockedOutGroups(conn, pid)
         return when (target) {
             is GroupTarget.Keys -> all.map { it.first }.filter { it in target.keys }
             is GroupTarget.AllOf -> all.filter { (k, hidden) -> (target.showHidden || !hidden) && k !in target.except }.map { it.first }
-        }
+        }.filter { it !in lockedOut }
     }
 
     private suspend fun countGroups(conn: PooledConnection, pid: Long, keys: List<String>, predicate: String): Int {
@@ -664,6 +871,8 @@ class ChannelEditorRepositoryImpl @Inject constructor(
             hidden = hidden, ruleHidden = ruleHidden, rulePattern = rulePattern,
             locked = ownLock, lockedByGroup = if (groupLock) groupName ?: "" else null,
             favorite = favorite, movedFrom = movedFrom, renamed = renamed, noEvent = noEvent,
+            // (Phone editor, WP-A's additive field) the effective group's shown name (column 13).
+            groupName = groupName,
         )
     }
 
@@ -675,6 +884,10 @@ class ChannelEditorRepositoryImpl @Inject constructor(
         private const val RULE_MATCH_BUDGET_NS = 50_000_000L
         private val GONE = WriteResult.Failed(WriteFailure.GONE)
         private val REFUSED = WriteResult.Failed(WriteFailure.REFUSED)
+        /** `groupFacts` cap (`LanLimits.EDITOR_GROUPS_MAX`, §3.4). */
+        const val GROUP_FACTS_MAX = 5_000
+        /** Never a group key (provider keys start `xcat:` / `g:`, custom ones `u:`). */
+        private const val ABSENT_KEY = "\u0000"
 
         /** §3.7: every table but `channel_prefs`, which is watched through the prefs signature. */
         val CHANGE_TABLES = arrayOf("channel", "channel_group", "group_prefs", "favourite", "hide_rule", "playlist")

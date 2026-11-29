@@ -233,7 +233,10 @@ class RoomMergeSink(
 
     private suspend fun updateGroups(conn: PooledConnection, seen: Set<String>, now: Long) {
         val unseen = ArrayList<Long>()
-        conn.usePrepared("SELECT id, group_key FROM channel_group WHERE playlist_id = ?") { st ->
+        // (docs/design/m6-phone-editor.md §3.2) Custom groups (`custom = 1`, user data) are never in a provider's feed:
+        // they are left out of the unseen scan, so they never get `missing_since` and are never purged. The two
+        // `custom = 0` guards below are defensive (a custom row is never missing).
+        conn.usePrepared("SELECT id, group_key FROM channel_group WHERE playlist_id = ? AND custom = 0") { st ->
             st.bindLong(1, playlistId)
             while (st.step()) if (st.getText(1) !in seen) unseen += st.getLong(0)
         }
@@ -247,12 +250,12 @@ class RoomMergeSink(
             """
             UPDATE channel_prefs SET custom_group_key = NULL, custom_sort_index = NULL
             WHERE playlist_id = ? AND custom_group_key IN (
-              SELECT group_key FROM channel_group WHERE playlist_id = ? AND kind = 0 AND missing_since IS NOT NULL AND missing_since <= ?
+              SELECT group_key FROM channel_group WHERE playlist_id = ? AND kind = 0 AND custom = 0 AND missing_since IS NOT NULL AND missing_since <= ?
                 AND NOT EXISTS (SELECT 1 FROM channel c WHERE c.group_id = channel_group.id))""",
         ) { bindLong(1, playlistId); bindLong(2, playlistId); bindLong(3, now - graceMs) }
         conn.exec(
             """
-            DELETE FROM channel_group WHERE playlist_id = ? AND missing_since IS NOT NULL AND missing_since <= ?
+            DELETE FROM channel_group WHERE playlist_id = ? AND custom = 0 AND missing_since IS NOT NULL AND missing_since <= ?
               AND NOT EXISTS (SELECT 1 FROM channel c WHERE c.group_id = channel_group.id)""",
         ) { bindLong(1, playlistId); bindLong(2, now - graceMs) }
     }

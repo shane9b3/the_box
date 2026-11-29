@@ -224,11 +224,13 @@ fun GroupRowView(row: EditorGroupRow, ticked: Boolean, look: RowLook, texts: Edi
     }
 }
 
-/** HIDDEN, RULE, the lock (or the amber `18+` while no PIN protects it, U-S11), `18+`. */
+/** HIDDEN, RULE, CUSTOM, the lock (or the amber `18+` while no PIN protects it, U-S11), `18+`. */
 @Composable
 fun GroupBadges(row: EditorGroupRow, text: Color, onLight: Boolean = false) {
     if (row.hidden) Badge(stringResource(R.string.settings_ui_badge_hidden), text, "hidden")
     if (row.ruleHidden) Badge(stringResource(R.string.editor_ui_badge_rule), text, "rule")
+    // (Phone editor §3.2) A group the user made (on the phone): a "Custom" chip; every TV action works on it.
+    if (row.custom) Badge(stringResource(R.string.editor_group_custom), text, "custom")
     if (row.notProtected) {
         NotProtectedChip(color = if (onLight) text else null)
     } else {

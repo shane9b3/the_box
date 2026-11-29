@@ -172,6 +172,31 @@ internal object EditorQueries {
         }
     }
 
+    /**
+     * (docs/design/m6-phone-editor.md §3.4, N1) The LIVE group keys of [playlistId] locked out under [access] (the
+     * [groupLockedOut] predicate over every group); empty when the access filters nothing (no PIN: `accessOrdinal` 0).
+     */
+    suspend fun lockedOutGroups(conn: PooledConnection, playlistId: Long, access: ParentalAccess): Set<String> {
+        val ord = accessOrdinal(access)
+        if (ord == 0L) return emptySet()
+        return conn.usePrepared(
+            "SELECT g.group_key $GROUPS_FROM WHERE g.playlist_id = ?2 AND g.kind = 0 " +
+                "AND COALESCE(gp.locked, CASE WHEN ?1 IN (1, 3) THEN g.is_adult ELSE 0 END, 0) != 0",
+        ) { st ->
+            st.bindLong(1, ord); st.bindLong(2, playlistId)
+            buildSet { while (st.step()) add(st.getText(0)) }
+        }
+    }
+
+    /**
+     * (docs/design/m6-phone-editor.md §3.4) `groupFacts`: every non-missing LIVE group in the user's order with its
+     * shown name, custom flag, hidden (user or rule) and locked-out state; `?1` the playlist, `?2` [accessOrdinal].
+     */
+    const val GROUP_FACTS_SQL =
+        "SELECT g.group_key, COALESCE(gp.custom_name, g.name), g.custom, (COALESCE(gp.hidden, 0) = 1 OR g.rule_hidden = 1), " +
+            "(?2 != 0 AND COALESCE(gp.locked, CASE WHEN ?2 IN (1, 3) THEN g.is_adult ELSE 0 END, 0) != 0) " +
+            GROUPS_FROM + "WHERE g.playlist_id = ?1 AND g.kind = 0 AND g.missing_since IS NULL ORDER BY $GROUP_ORDER LIMIT ?3"
+
     /** The list's ids under [filter] and [access], with its hidden count and the locked-out count (§3.4, §2.6 b). */
     suspend fun channelList(conn: PooledConnection, playlistId: Long, list: EditorList, filter: EditorFilter, access: ParentalAccess): ChannelEditorRepository.ChannelList {
         if (list is EditorList.Group && groupLockedOut(conn, playlistId, list.groupKey, access)) {
@@ -205,15 +230,29 @@ internal object EditorQueries {
      * keeps the list's order); AllOf = the list re-run under the same filter and access, minus `except`. Runs on the
      * caller's connection (inside a write transaction for writes, review 2 NIT 3).
      */
-    suspend fun resolveKeys(conn: PooledConnection, playlistId: Long, target: ChannelTarget, access: ParentalAccess): List<String> = when (target) {
+    suspend fun resolveKeys(
+        conn: PooledConnection,
+        playlistId: Long,
+        target: ChannelTarget,
+        access: ParentalAccess,
+        /**
+         * (docs/design/m6-phone-editor.md §3.4) Keys locked out under [access] are dropped too (a phone write: it can
+         * only address what it was shown, and a locked-out key behaves as absent). AllOf always drops them.
+         */
+        dropLockedOut: Boolean = false,
+    ): List<String> = when (target) {
         is ChannelTarget.Keys -> {
             val out = ArrayList<String>(target.keys.size)
+            // `?1` the access ordinal (the [LOCKED_OUT] convention; unused without [dropLockedOut]), `?2` the playlist.
+            val lockout = if (dropLockedOut) " AND NOT $LOCKED_OUT" else ""
             for (chunk in target.keys.chunked(CHUNK)) {
                 conn.usePrepared(
-                    "SELECT c.stable_key $LIST_FROM WHERE c.playlist_id = ?1 AND c.missing_since IS NULL AND c.stable_key IN (${marks(chunk.size, 2)}) ORDER BY ${GuideQueries.ALL_ORDER}",
+                    "SELECT c.stable_key $LIST_FROM WHERE c.playlist_id = ?2 AND c.missing_since IS NULL AND c.stable_key IN (${marks(chunk.size, 3)})$lockout " +
+                        "ORDER BY ${GuideQueries.ALL_ORDER}",
                 ) { st ->
-                    st.bindLong(1, playlistId)
-                    chunk.forEachIndexed { i, k -> st.bindText(i + 2, k) }
+                    st.bindLong(1, accessOrdinal(access))
+                    st.bindLong(2, playlistId)
+                    chunk.forEachIndexed { i, k -> st.bindText(i + 3, k) }
                     while (st.step()) out += st.getText(0)
                 }
             }

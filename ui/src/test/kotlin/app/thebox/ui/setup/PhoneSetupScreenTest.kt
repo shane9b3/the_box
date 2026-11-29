@@ -149,4 +149,39 @@ class PhoneSetupScreenTest {
         }
         assertNotEquals(BackupHeader.FORMAT, texts.get(BackupText.FAIL_NOT_A_BACKUP))
     }
+
+    // ---- (Phone editor §2.1, §8.2) CHANNEL_EDITOR variants
+
+    @Test
+    fun editorWaitingShowsTheTitleStatusAndHint() {
+        rule.setContent { BoxTheme { BoxDesignScale { PhoneSetupScreen(ui(purpose = PhonePurpose.CHANNEL_EDITOR)) } } }
+        rule.onNodeWithText("Edit channels on your phone").assertExists()
+        rule.onNodeWithText("Waiting for your phone…").assertExists()
+        rule.onNodeWithTag(PHONE_EDITOR_HINT_TAG).assertExists()
+        rule.onNodeWithTag(PHONE_EDITOR_KEEP_TAG).assertDoesNotExist()
+        rule.onNodeWithTag(PHONE_TYPE_ON_TV_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    fun editorConnectedShowsTheAddressTwoButtonsAndTheLimitsAndKeepsTheQr() {
+        val paired = waiting.copy(phase = ServerPhase.PAIRED, pairedFrom = "192.168.1.23", purpose = PhonePurpose.CHANNEL_EDITOR)
+        rule.setContent { BoxTheme { BoxDesignScale { PhoneSetupScreen(ui(server = paired, purpose = PhonePurpose.CHANNEL_EDITOR, now = t0 + LanLimits.NO_REQUEST_HINT_MS * 2)) } } }
+        rule.onNodeWithText("Connected: 192.168.1.23").assertExists()
+        rule.onNodeWithText("Changes you make on the phone show on the TV straight away.").assertExists()
+        rule.onNodeWithTag(PHONE_QR_TAG).assertExists()
+        rule.onNodeWithTag(PHONE_EDITOR_KEEP_TAG).assertExists()
+        rule.onNodeWithTag(PHONE_EDITOR_STOP_TAG).assertExists()
+        rule.onNodeWithTag(PHONE_EDITOR_LIMITS_TAG).assertExists()
+        rule.onNodeWithTag(PHONE_HINT_TAG).assertDoesNotExist()
+        // No text mentions a PIN (S10): none is involved on this screen.
+        rule.onNodeWithText("PIN", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun editorExpiredSaysWhyAndWhatToDo() {
+        val failed = LanServerState(ServerPhase.FAILED, failure = LanFailure.EXPIRED, purpose = PhonePurpose.CHANNEL_EDITOR)
+        rule.setContent { BoxTheme { BoxDesignScale { PhoneSetupScreen(ui(server = failed, purpose = PhonePurpose.CHANNEL_EDITOR)) } } }
+        rule.onNodeWithText("Phone editing ended", substring = true).assertExists()
+        rule.onNodeWithText("scan the new code", substring = true).assertExists()
+    }
 }

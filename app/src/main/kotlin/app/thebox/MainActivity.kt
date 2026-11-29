@@ -97,9 +97,17 @@ class MainActivity : ComponentActivity() {
         // before startup, which waits for it (bounded) before the first-run decision.
         host.attachSettings(settings.machine)
         wireSettingsPages()
+        // (Phone editor §5.6, review B5) Home, standby and HDMI-off end every phone session at once, a paired editor too.
+        lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) phone.onActivityStop()
+        })
         // M2 §3.10.6 / §3.9.2: screen-on while playing.
         // (M5 integration, S4) Also while the phone page or the import progress is open (the screen saver would end them).
-        val settingsKeepOn = settings.machine.ui.map { u -> u.route is app.thebox.core.settings.SettingsRoute.PhoneSetup || u.route is app.thebox.core.settings.SettingsRoute.ImportProgress }
+        val settingsKeepOn = kotlinx.coroutines.flow.combine(
+            settings.machine.ui.map { u -> u.route is app.thebox.core.settings.SettingsRoute.PhoneSetup || u.route is app.thebox.core.settings.SettingsRoute.ImportProgress },
+            // (Phone editor N10) Also while a phone is editing: the screen saver would end the watching, and the session is at most 4 h.
+            phone.editorLive,
+        ) { a, b -> a || b }
         lifecycleScope.launch {
             kotlinx.coroutines.flow.combine(controller.keepScreenOn, settingsKeepOn) { a, b -> a || b }.distinctUntilChanged().collect {
                 if (it) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -123,7 +131,9 @@ class MainActivity : ComponentActivity() {
                     // (Sports Hub commit 0, §6.5) The clip layer's state: SPORTS + a clip → a FULL hole (WP-5).
                     sportsClip = sportsVm.clipUi.collectAsState(),
                     weather = { clock24 -> app.thebox.ui.weather.WeatherScreen(weatherVm, clock24, onBackFreeChanged = { free -> host.searchFieldIdle = free }) },
-                    settingsPhone = { route -> app.thebox.ui.backup.PhoneSetupHost(phone, route.purpose, browse = route.browse) },
+                    settingsPhone = { route -> app.thebox.ui.backup.PhoneSetupHost(phone, route.purpose, browse = route.browse, playlistId = route.playlistId) },
+                    // (Phone editor §8.3) The "Phone editing" chip: its own flow, a flat sibling of the video surface.
+                    phoneChip = { m, holeFull, phoneRoute -> app.thebox.ui.setup.PhoneEditorChip(phone.editorChip, holeFull, phoneRoute, m) },
                     settingsEditor = { route -> app.thebox.ui.editor.ChannelEditorHost(channelEditor, route) },
                     grid = { modifier -> GuideGridHost(host.machine, renderer, modifier) },
                 )
@@ -159,16 +169,24 @@ class MainActivity : ComponentActivity() {
             val now = System.currentTimeMillis()
             val hint = app.thebox.core.setup.lan.PhoneScreenModel.showIsolationHint(phone.server.value, phone.shownAtMs, now)
             val typeOnTv = app.thebox.core.setup.lan.PhoneScreenModel.showTypeOnTv(hint, phone.vpn, route.purpose)
-            when (phone.act(act.action, typeOnTv)) {
+            // (Phone editor §8.2, B1) A connected editor screen has its own two buttons and keeps the session on BACK.
+            val editorPaired = route.purpose == app.thebox.core.settings.PhonePurpose.CHANNEL_EDITOR && phone.editorLive.value
+            when (phone.act(act.action, typeOnTv, editorPaired)) {
                 app.thebox.core.setup.lan.PhoneScreenEffect.TYPE_ON_TV -> {
                     link.replace(app.thebox.core.settings.SettingsRoute.AddSource(kind = null, firstRun = route.firstRun))
                     true
                 }
                 // BACK: the session stopped; the machine pops the page as usual.
                 app.thebox.core.setup.lan.PhoneScreenEffect.LEAVE -> false
-                // (Phone editor commit 0, docs/design/m6-phone-editor.md §8.2) Not produced yet; WP-D wires them.
+                // (Phone editor §8.2, B1) BACK on the connected screen: the session stays; the machine pops the page.
                 app.thebox.core.setup.lan.PhoneScreenEffect.LEAVE_KEEP -> false
-                app.thebox.core.setup.lan.PhoneScreenEffect.KEEP_WATCHING, app.thebox.core.setup.lan.PhoneScreenEffect.STOP_EDITOR -> true
+                app.thebox.core.setup.lan.PhoneScreenEffect.KEEP_WATCHING -> { link.leaveToGuide(); true }
+                // The view model has already stopped the editor (the one graceful stop, B5).
+                app.thebox.core.setup.lan.PhoneScreenEffect.STOP_EDITOR -> {
+                    link.pop()
+                    android.widget.Toast.makeText(this, app.thebox.ui.R.string.phone_editor_stopped, android.widget.Toast.LENGTH_SHORT).show()
+                    true
+                }
                 null -> act.action != app.thebox.core.input.BoxAction.BACK
             }
         }

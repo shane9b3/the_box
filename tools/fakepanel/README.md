@@ -71,7 +71,7 @@ EPG titles are base64 unless `epg_plain`. `epg_gzip` returns a gzip file body fr
 
 ## Synthetic mode
 
-`--synthetic N` (or config `synthetic`, N <= 20000; `--synthetic-days-back 3`, `--synthetic-days-ahead 7`) replaces the 13 catalog live channels
+`--synthetic N` (or config `synthetic`, N <= 60000; `--synthetic-days-back 3`, `--synthetic-days-ahead 7`) replaces the 13 catalog live channels
 with N generated ones (VOD and series unchanged), for the guide's instrumented tests (docs/design/m3-guide.md section 5.6).
 - Ids and Xtream `num` are 1..N; groups ("categories") of 50 with ids `1000+g` and names `News 1`, `Sports 2`, `Movies 3`... (8 themes cycling);
   channel names are `<theme> <id>`.
@@ -84,7 +84,7 @@ with N generated ones (VOD and series unchanged), for the guide's instrumented t
   `GET /admin/stats` returns `synthetic: {n, start_unix, reminder_starts: [S+2, S+5], epg_window: [from, to], epg_version, days_back, days_ahead, group_size}`
   (only in synthetic mode).
 - `xmltv.php` is generated while streaming (64 KB chunks, no Content-Length, nothing held in memory); `epg_gzip` is gzip-streamed and `epg_offset` applies.
-  Cost: roughly 4 MB and 0.25 s per 200 channels over the default 10 days (N=2000: ~43 MB, ~1.5 s; N=20000: ~430 MB, ~25 s). `get_short_epg` / `get_simple_data_table`,
+  Cost: roughly 4 MB and 0.25 s per 200 channels over the default 10 days (N=2000: ~43 MB, ~1.5 s; N=20000: ~430 MB, ~25 s; N=50000 for the phone editor: ~1.1 GB, ~60 s, so pair it with `--synthetic-days-back 1 --synthetic-days-ahead 1`). `get_short_epg` / `get_simple_data_table`,
   `get.php` and `get_live_streams` use the same lineup. `epg_plain` still selects base64 for the player_api listings.
 - `epg_version` (int, default 0): `POST /admin/config {"epg_version":1}` appends ` v2` to every programme title (` v<N+1>`), so the next EPG import differs
   (generation-swap test). The schedule times do not change.

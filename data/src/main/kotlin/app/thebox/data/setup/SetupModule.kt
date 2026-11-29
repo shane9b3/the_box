@@ -1,5 +1,6 @@
 package app.thebox.data.setup
 
+import app.thebox.core.phoneeditor.PhoneEditorEnvironment
 import app.thebox.core.setup.GroupsReviewSource
 import app.thebox.core.setup.GuideMatching
 import app.thebox.core.setup.PlaylistAdmin
@@ -26,6 +27,8 @@ abstract class SetupModule {
     @Binds abstract fun playlistAdmin(impl: PlaylistSettingsRepository): PlaylistAdmin
     @Binds abstract fun groupsReview(impl: PlaylistSettingsRepository): GroupsReviewSource
     @Binds abstract fun guideMatching(impl: PlaylistSettingsRepository): GuideMatching
+    /** (docs/design/m6-phone-editor.md §5.1) The phone channel editor's view of the app (PhoneLinkImpl's editor factory). */
+    @Binds abstract fun phoneEditorEnvironment(impl: PhoneEditorEnvironmentImpl): PhoneEditorEnvironment
 
     companion object {
         @Provides fun normalizer(): SourceInputNormalizer = SourceInputNormalizerImpl()

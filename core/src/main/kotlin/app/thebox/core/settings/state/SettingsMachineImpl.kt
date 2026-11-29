@@ -1167,6 +1167,8 @@ class SettingsMachineImpl(
                 route.firstRun -> SettingsRoute.FirstRun
                 // (Storage locations commit 0) a network-folder sign-in from the phone is part of "Save to".
                 route.purpose == PhonePurpose.NETWORK_FOLDER -> SettingsRoute.FindComputers
+                // (Phone editor §8.1) the phone editor is opened from Channels and groups.
+                route.purpose == PhonePurpose.CHANNEL_EDITOR -> SettingsRoute.Section(SectionId.CHANNELS)
                 else -> SettingsRoute.Section(SectionId.PLAYLISTS)
             }
             is SettingsRoute.ImportProgress -> if (route.firstRun) SettingsRoute.FirstRun else SettingsRoute.Section(SectionId.PLAYLISTS)

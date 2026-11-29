@@ -24,6 +24,13 @@ import kotlin.io.encoding.Base64
  * ≤ 30 × 10^-6 = 3 × 10^-5 per session (the 128-bit token cannot be guessed). Ending it that way needs at least three
  * addresses. Idle [LanLimits.PAIR_IDLE_MS] and absolute [LanLimits.PAIR_MAX_MS] lifetimes end it with [LanFailure.EXPIRED].
  * Thread-safe (the server's workers call it concurrently). Token, code and cookie are registered for redaction.
+ *
+ * (Phone editor, docs/design/m6-phone-editor.md §5.6, review S1) A session with [pairedMaxMs] set (CHANNEL_EDITOR) has
+ * paired-time clocks: once paired, [lastRequestAtMs] moves only on an [Auth.OK] request from the paired IP (no other
+ * host, no pairing attempt and no unauthenticated request keeps it alive), and [checkExpiry] ends it [pairedMaxMs]
+ * after the first pairing (a same-IP re-pair keeps [pairedAtMs]), [idleMs] after the paired phone's last authorised
+ * request, or [activityIdleMs] after the later of the pairing and the last [noteActivity] (a landed phone write).
+ * Before pairing, and for every session without [pairedMaxMs], the rules above are unchanged.
  */
 class PairingSession(
     private val clock: () -> Long,
@@ -34,6 +41,10 @@ class PairingSession(
     private val maxMs: Long = LanLimits.PAIR_MAX_MS,
     /** Called after every change the TV screen shows (pairing, a new code, a failure, a request). */
     private val onChange: () -> Unit = {},
+    /** (Phone editor, §5.6) Paired: the absolute cap from the first pairing; null = the pre-pair rules for the whole session. */
+    private val pairedMaxMs: Long? = null,
+    /** (Phone editor, §5.6) Paired with [pairedMaxMs]: no [noteActivity] for this long ends the session. */
+    private val activityIdleMs: Long = Long.MAX_VALUE,
 ) {
     sealed interface PairResult {
         data class Paired(val cookie: String) : PairResult
@@ -67,6 +78,15 @@ class PairingSession(
         private set
     @Volatile var ended: Boolean = false
         private set
+    /** (Phone editor) The first pairing; a same-IP re-pair keeps it. */
+    @Volatile var pairedAtMs: Long? = null
+        private set
+    /** (Phone editor) The last [noteActivity]; null before any. */
+    @Volatile var lastActivityAtMs: Long? = null
+        private set
+
+    /** True once a session with paired-time clocks ([pairedMaxMs]) is paired: only the paired phone moves the clocks. */
+    private val pairedClocks: Boolean get() = pairedMaxMs != null && pairedFrom != null
 
     private var cookie: String? = null
     /** Wrong codes per remote address; at most [maxWrongTotal] entries (every entry took a counted wrong code). */
@@ -75,7 +95,7 @@ class PairingSession(
 
     /** QR path pairing. */
     fun pairWithToken(candidate: String, ip: String): PairResult = synchronized(lock) {
-        noteRequest()
+        if (!pairedClocks) noteRequest() // S1: a pairing attempt never refreshes a paired editor session
         if (ended) return PairResult.Stopped(failure)
         val paired = pairedFrom
         val right = equalSecret(candidate, token)
@@ -85,7 +105,7 @@ class PairingSession(
     }
 
     fun pairWithCode(candidate: String, ip: String): PairResult = synchronized(lock) {
-        noteRequest()
+        if (!pairedClocks) noteRequest()
         if (ended) return PairResult.Stopped(failure)
         // Another IP is refused uncounted; from the paired IP the right code re-pairs and a wrong one counts (2026-11-01).
         if (pairedFrom != null && pairedFrom != ip) return PairResult.Busy
@@ -118,20 +138,53 @@ class PairingSession(
 
     /** Every request after pairing: the cookie must match and come from the paired IP. */
     fun authorize(cookieValue: String?, ip: String): Auth = synchronized(lock) {
-        noteRequest()
+        val result = authorizeLocked(cookieValue, ip)
+        // S1: with paired-time clocks only the paired phone's authorised requests count.
+        if (!pairedClocks || result == Auth.OK) noteRequest()
+        result
+    }
+
+    private fun authorizeLocked(cookieValue: String?, ip: String): Auth {
         if (ended) return Auth.ENDED
         val c = cookie ?: return Auth.NO_SESSION
         if (cookieValue == null || !equalSecret(cookieValue, c)) return if (ip != pairedFrom) Auth.OTHER_PHONE else Auth.NO_SESSION
         if (ip != pairedFrom) return Auth.OTHER_PHONE
-        Auth.OK
+        return Auth.OK
     }
+
+    /**
+     * (Phone editor, S1) A landed phone write (a 200 of `POST /api/ed/write` or `/api/ed/playlist`): restarts the
+     * [activityIdleMs] clock. Page fetches and polls never call it.
+     */
+    fun noteActivity() {
+        if (!ended) lastActivityAtMs = clock()
+    }
+
+    /** The earliest deadline that ends the session now (for the TV); null once ended. */
+    val expiresAtMs: Long?
+        get() = synchronized(lock) {
+            if (ended) return null
+            val last = lastRequestAtMs ?: startedAtMs
+            val paired = pairedAtMs
+            if (pairedMaxMs != null && paired != null) {
+                minOf(plus(paired, pairedMaxMs), plus(last, idleMs), plus(maxOf(paired, lastActivityAtMs ?: paired), activityIdleMs))
+            } else {
+                minOf(plus(startedAtMs, maxMs), plus(last, idleMs))
+            }
+        }
 
     /** Checks the lifetimes; returns the failure that ended the session now, if any. */
     fun checkExpiry(): LanFailure? = synchronized(lock) {
         if (ended) return null
         val now = clock()
         val last = lastRequestAtMs ?: startedAtMs
-        if (now - startedAtMs >= maxMs || now - last >= idleMs) {
+        val paired = pairedAtMs
+        val expired = if (pairedMaxMs != null && paired != null) {
+            now - paired >= pairedMaxMs || now - last >= idleMs || now - maxOf(paired, lastActivityAtMs ?: paired) >= activityIdleMs
+        } else {
+            now - startedAtMs >= maxMs || now - last >= idleMs
+        }
+        if (expired) {
             end(LanFailure.EXPIRED)
             return LanFailure.EXPIRED
         }
@@ -152,6 +205,7 @@ class PairingSession(
         val c = newSecret()
         cookie = c
         pairedFrom = ip
+        if (pairedAtMs == null) pairedAtMs = clock()
         onChange()
         return PairResult.Paired(c)
     }
@@ -175,6 +229,9 @@ class PairingSession(
 
     companion object {
         const val CODE_DIGITS = 6
+
+        /** a + b, saturating at [Long.MAX_VALUE] (the activity clock defaults to "never"). */
+        private fun plus(a: Long, b: Long): Long = if (b > Long.MAX_VALUE - a) Long.MAX_VALUE else a + b
 
         fun equalSecret(a: String, b: String): Boolean = MessageDigest.isEqual(a.encodeToByteArray(), b.encodeToByteArray())
 

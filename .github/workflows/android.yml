@@ -42,6 +42,11 @@ jobs:
       - name: Unit tests and debug APK
         run: ./gradlew --no-daemon :core:test :data:testDebugUnitTest :player:testDebugUnitTest :ui:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug
 
+      # Phone editor pages: pure-logic tests of editor-core.js (node >= 18, no packages; ubuntu-latest has it).
+      - name: Phone editor JS tests
+        working-directory: tools/phone-tests
+        run: node --test
+
       - name: Android lint
         run: ./gradlew --no-daemon lintAll
 

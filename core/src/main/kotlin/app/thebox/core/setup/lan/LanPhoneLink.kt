@@ -27,6 +27,13 @@ import java.util.concurrent.atomic.AtomicInteger
  * one first. The session ends on [stop], on expiry (idle/absolute, checked every [tickMs]), on the second wrong-code
  * exhaustion, and [LanLimits.DONE_GRACE_MS] after a successful SETUP report. Uploads left in [spoolDir] are deleted on
  * stop, so a consumer must move a `BackupUploaded`/`M3uFileUploaded` file out before the screen closes.
+ *
+ * (Phone editor, docs/design/m6-phone-editor.md §5.6) A CHANNEL_EDITOR session has the paired-time clocks of
+ * [PairingSession] (4 h cap, 20 min without the paired phone, 60 min without a landed write), an `/api/ed/` handler from
+ * [editorFactory] (none → 503 `not_ready`), and no backup plumbing: offers carried from before its start are deleted,
+ * not handed on (S15). Only the TV's "Stop phone editing" stops gracefully ([stop] with `graceful = true`, B5): the
+ * phone reads why for [LanLimits.EDITOR_STOP_GRACE_MS], and the delayed stop checks the session identity. Every other
+ * stop is immediate.
  */
 class LanPhoneLink(
     private val finder: LanAddressFinder,
@@ -43,9 +50,9 @@ class LanPhoneLink(
     private val doneGraceMs: Long = LanLimits.DONE_GRACE_MS,
     /**
      * (Phone editor commit 0, docs/design/m6-phone-editor.md §5.6) Builds the `/api/ed/` handler of a CHANNEL_EDITOR
-     * session; `:data` always wires one. Stored, not used yet (WP-A).
+     * session; `:data` always wires one (`PhoneEditorApi.factory(env)`).
      */
-    @Suppress("unused") private val editorFactory: app.thebox.core.phoneeditor.PhoneEditorFactory? = null,
+    private val editorFactory: app.thebox.core.phoneeditor.PhoneEditorFactory? = null,
 ) : PhoneLink {
     private val _state = MutableStateFlow(LanServerState(ServerPhase.CLOSED))
     override val state: StateFlow<LanServerState> = _state.asStateFlow()
@@ -93,6 +100,11 @@ class LanPhoneLink(
     @Volatile private var baseUrl: String? = null
     @Volatile private var purpose: PhonePurpose = PhonePurpose.SETUP
     @Volatile private var received = false
+    // (Phone editor) CHANNEL_EDITOR: the writes that landed in this session, and when the last one did.
+    @Volatile private var phoneWrites = 0
+    @Volatile private var lastPhoneWriteAtMs: Long? = null
+    /** B5: the session a graceful stop is ending; the TV sees it CLOSED at once while the phone may still read why. */
+    @Volatile private var stopping: PairingSession? = null
     /**
      * D-B3: files offered while no server runs (an export that finishes before the phone screen starts the server);
      * handed to the next session's [PhoneApi], deleted by [stop] when no session takes them.
@@ -102,19 +114,34 @@ class LanPhoneLink(
     override fun start(purpose: PhonePurpose, context: PhoneContext?) {
         // D-B3: offers made before this start survive the stop of the previous session and go to the new one.
         val carried = synchronized(lock) { LinkedHashMap(pendingOffers).also { pendingOffers.clear() } }
+        val editor = purpose == PhonePurpose.CHANNEL_EDITOR
+        if (editor) {
+            // S15: no backup plumbing in an editor session; a carried offer is deleted, not handed on.
+            carried.values.forEach { it.first.delete() }
+            carried.clear()
+        }
         stopNow()
         synchronized(lock) {
             this.purpose = purpose
             received = false
             signInStatus = null; signInOk = null
-            _state.value = LanServerState(ServerPhase.STARTING)
+            phoneWrites = 0; lastPhoneWriteAtMs = null
+            _state.value = LanServerState(ServerPhase.STARTING, purpose = purpose)
             val address = finder.find()
             if (address == null || !LanAddressPolicy.isUsable(address)) {
                 pendingOffers.putAll(carried) // kept for a retry of the screen; stop() deletes them
-                _state.value = LanServerState(ServerPhase.FAILED, failure = LanFailure.NO_LAN_ADDRESS)
+                _state.value = LanServerState(ServerPhase.FAILED, failure = LanFailure.NO_LAN_ADDRESS, purpose = purpose)
                 return
             }
-            val s = PairingSession(clock, randomBytes ?: { java.security.SecureRandom().nextBytes(it) }, onChange = ::publish)
+            val rnd = randomBytes ?: { java.security.SecureRandom().nextBytes(it) }
+            val s = if (editor) {
+                PairingSession(
+                    clock, rnd, idleMs = LanLimits.EDITOR_IDLE_MS, onChange = ::publish,
+                    pairedMaxMs = LanLimits.EDITOR_MAX_MS, activityIdleMs = LanLimits.EDITOR_ACTIVITY_IDLE_MS,
+                )
+            } else {
+                PairingSession(clock, rnd, onChange = ::publish)
+            }
             val srv = LanHttpServerImpl(transport, serverConfig)
             // The handler needs the bound port for its Host check, so it is created lazily on the first request.
             var handler: PhoneApi? = null
@@ -127,7 +154,7 @@ class LanPhoneLink(
             } catch (e: IOException) {
                 BoxLog.w(TAG, "bind failed: ${e.javaClass.simpleName}")
                 pendingOffers.putAll(carried)
-                _state.value = LanServerState(ServerPhase.FAILED, failure = LanFailure.BIND_FAILED)
+                _state.value = LanServerState(ServerPhase.FAILED, failure = LanFailure.BIND_FAILED, purpose = purpose)
                 return
             }
             val hostPort = "$address:${srv.port}"
@@ -140,10 +167,21 @@ class LanPhoneLink(
             } else {
                 { _submissions.subscriptionCount.value > 0 }
             }
+            val editorHandler = if (editor) {
+                try {
+                    editorFactory?.create(s, context?.playlistId, scope, ::phoneWrote)
+                } catch (e: RuntimeException) {
+                    BoxLog.w(TAG, "editor failed to start: ${e.javaClass.simpleName}")
+                    null // the phone gets 503 not_ready on /api/ed/
+                }
+            } else {
+                null
+            }
             val a = PhoneApi(
                 s, purpose, hostPort, assets, spoolDir, freeBytes, onSubmission = ::submitted,
                 canAccept = canAccept,
                 folderContext = if (purpose == PhonePurpose.NETWORK_FOLDER) context else null,
+                editor = editorHandler,
             )
             for ((name, offer) in carried) a.offerDownload(name, offer.first, offer.second)
             handler = a
@@ -167,6 +205,32 @@ class LanPhoneLink(
      * once, but the phone should still read the result: the server then stays up until the grace that [reportStatus]
      * scheduled ends ([LanLimits.DONE_GRACE_MS]). It accepts no submission in that time (410).
      */
+    /**
+     * B5: [graceful] (only the TV's "Stop phone editing") lets a CHANNEL_EDITOR phone read why
+     * ([LanLimits.EDITOR_STOP_GRACE_MS]): later editor answers are 410 `stopped_on_tv`, the TV sees CLOSED at once, and
+     * the delayed stop ends only this session (a session started meanwhile is not touched). Any other purpose, or no
+     * session, stops as [stop].
+     */
+    override fun stop(graceful: Boolean) {
+        if (!graceful) return stop()
+        val s = synchronized(lock) {
+            val cur = session
+            val a = api
+            if (cur == null || a == null || purpose != PhonePurpose.CHANNEL_EDITOR) {
+                null
+            } else {
+                stopping = cur
+                a.editorEnding(app.thebox.core.phoneeditor.PhoneEditorWire.WHY_STOPPED_ON_TV)
+                cur
+            }
+        } ?: return stop()
+        _state.value = LanServerState(ServerPhase.CLOSED, purpose = PhonePurpose.CHANNEL_EDITOR, phoneWrites = phoneWrites, lastPhoneWriteAtMs = lastPhoneWriteAtMs)
+        scope.launch {
+            delay(LanLimits.EDITOR_STOP_GRACE_MS)
+            if (session === s) stopNow()
+        }
+    }
+
     override fun stop() {
         zeroUntaken() // C-N5: the screen is gone, so nobody will take it now
         val linger = synchronized(lock) { server != null && purpose == PhonePurpose.NETWORK_FOLDER && api?.folderFinished == true }
@@ -181,8 +245,10 @@ class LanPhoneLink(
             server = null
             session?.end(null)
             session = null
+            stopping = null
             // D-S2: files still on offer go with the session (and offers that never reached one).
             api?.dropOffers()
+            api?.closeEditor()
             api = null
             pendingOffers.values.forEach { it.first.delete() }
             pendingOffers.clear()
@@ -191,7 +257,14 @@ class LanPhoneLink(
         }
         srv?.stop()
         spoolDir.listFiles()?.forEach { it.delete() }
-        if (_state.value.phase != ServerPhase.FAILED) _state.value = LanServerState(ServerPhase.CLOSED)
+        if (_state.value.phase != ServerPhase.FAILED) _state.value = LanServerState(ServerPhase.CLOSED, purpose = purpose)
+    }
+
+    /** (Phone editor) A phone write landed: the TV's chip and Settings row show it. */
+    private fun phoneWrote() {
+        phoneWrites++
+        lastPhoneWriteAtMs = clock()
+        publish()
     }
 
     override fun offerDownload(name: String, path: String, contentType: String) {
@@ -262,6 +335,8 @@ class LanPhoneLink(
             if (session !== s) return
             signInsExhausted = failure == LanFailure.TOO_MANY_WRONG_CODES && api?.folderExhausted == true
             api?.dropOffers() // D-S2
+            api?.closeEditor()
+            stopping = null
             server.also { server = null; session = null; api = null; ticker?.cancel(); ticker = null }
         }
         srv?.stop()
@@ -271,6 +346,7 @@ class LanPhoneLink(
         _state.value = LanServerState(
             ServerPhase.FAILED, pairedFrom = s.pairedFrom, failure = failure, lastSignInStatus = signInStatus, lastSignInOk = signInOk,
             signInsExhausted = signInsExhausted,
+            purpose = purpose, phoneWrites = phoneWrites, lastPhoneWriteAtMs = lastPhoneWriteAtMs,
         )
     }
 
@@ -283,6 +359,7 @@ class LanPhoneLink(
             return
         }
         val base = baseUrl ?: return
+        if (stopping === s) return // B5: the TV already sees it CLOSED
         _state.value = LanServerState(
             phase = when {
                 received -> ServerPhase.RECEIVED
@@ -297,6 +374,10 @@ class LanPhoneLink(
             wrongCodes = s.wrongCodes + if (s.rotated) LanLimits.PAIR_MAX_WRONG else 0,
             lastSignInStatus = signInStatus,
             lastSignInOk = signInOk,
+            purpose = purpose,
+            phoneWrites = phoneWrites,
+            lastPhoneWriteAtMs = lastPhoneWriteAtMs,
+            expiresAtMs = s.expiresAtMs,
         )
     }
 
