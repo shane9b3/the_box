@@ -161,6 +161,9 @@ internal fun HubCard(
     val home = remember(g) { HubNames.of(league, g.home) }
     val refused = if (card.refused) SportsText.failure(res, FailKind.REFUSED, league) else null
     val pp = HubPp.side(g)
+    // (Owner request 2026-11-28) Football: who has the ball, and where it is.
+    val ball = HubBall.possession(g)
+    val field = HubBall.field(g)
     val desc = run {
         val head = if (g.away.score != null && g.home.score != null && g.phase != GamePhase.SCHEDULED && g.phase != GamePhase.PRE) {
             res.getString(R.string.sports_hub_desc_card_score, away.full, g.away.score!!, home.full, g.home.score!!)
@@ -172,6 +175,10 @@ internal fun HubCard(
                 Side.HOME -> append(' ').append(res.getString(R.string.sports_hub_desc_pp, home.full))
                 null -> Unit
             }
+            val holder = when (ball) { Side.AWAY -> away.full; Side.HOME -> home.full; null -> null }
+            if (holder != null && field != null) append(' ').append(res.getString(R.string.sports_hub_desc_ball_at, holder, field.label))
+            else if (holder != null) append(' ').append(res.getString(R.string.sports_hub_desc_ball, holder))
+            else if (field != null) append(' ').append(res.getString(R.string.sports_hub_desc_ball_spot, field.label))
             if (card.followed) append(' ').append(res.getString(R.string.sports_hub_desc_following))
             if (refused != null) append(' ').append(refused)
             if (optionsText != null) append(' ').append(optionsText)
@@ -221,15 +228,20 @@ internal fun HubCard(
                 val winner = if (g.phase == GamePhase.FINAL && g.away.score != null && g.home.score != null) {
                     if (g.away.score!! > g.home.score!!) 0 else if (g.home.score!! > g.away.score!!) 1 else -1
                 } else -1
-                TeamRow(g.away, away, league, 0, g.phase, winner, SPORTS_AWAY_NAME_TAG + g.id.id, measure, pp == Side.AWAY)
+                TeamRow(g.away, away, league, 0, g.phase, winner, SPORTS_AWAY_NAME_TAG + g.id.id, measure, marker(pp, ball, Side.AWAY))
                 Spacer(Modifier.height(HubCardMetrics.ROW_GAP.dp))
-                TeamRow(g.home, home, league, 1, g.phase, winner, SPORTS_HOME_NAME_TAG + g.id.id, measure, pp == Side.HOME)
+                TeamRow(g.home, home, league, 1, g.phase, winner, SPORTS_HOME_NAME_TAG + g.id.id, measure, marker(pp, ball, Side.HOME))
             }
             Spacer(Modifier.weight(1f))
-            BottomRow(pill, g.id.id, card.followed, showHighlights && cardHighlights(g, nowMs + (detail?.clockSkewMs ?: skewMs), detail))
+            BottomRow(pill, g.id.id, card.followed, field = field, highlights = showHighlights && cardHighlights(g, nowMs + (detail?.clockSkewMs ?: skewMs), detail))
         }
     }
 }
+
+/** What sits just left of a team's score: hockey's PP chip or football's possession ball. */
+internal enum class RowMarker { NONE, PP, BALL }
+
+private fun marker(pp: Side?, ball: Side?, side: Side): RowMarker = if (pp == side) RowMarker.PP else if (ball == side) RowMarker.BALL else RowMarker.NONE
 
 /** The chip's text for measuring (the string resource is the same two letters in every locale shipped). */
 private const val PP_TEXT = "PP"
@@ -237,7 +249,8 @@ internal const val SPORTS_PP_TAG = "sports_pp_"
 
 /** One team row: the logo slot, the name column (place over nickname) and the score (§1.2). */
 @Composable
-private fun TeamRow(team: TeamLine, name: HubName, league: League, index: Int, phase: GamePhase, winner: Int, nameTag: String, measure: Measure, pp: Boolean = false) {
+private fun TeamRow(team: TeamLine, name: HubName, league: League, index: Int, phase: GamePhase, winner: Int, nameTag: String, measure: Measure, marker: RowMarker = RowMarker.NONE) {
+    val pp = marker != RowMarker.NONE
     val factor = UiTextScale.factor
     val density = LocalDensity.current
     val scoreText = if (phase == GamePhase.SCHEDULED || phase == GamePhase.PRE || phase == GamePhase.POSTPONED) "" else team.score?.toString().orEmpty()
@@ -251,10 +264,11 @@ private fun TeamRow(team: TeamLine, name: HubName, league: League, index: Int, p
         with(density) { kotlin.math.ceil(kotlin.math.ceil(measure("0".repeat(scoreText.length), scoreSize, 700)).toDp().value).toInt() + 2 }
             .coerceAtMost(HubCardMetrics.SCORE_W)
     }
-    val give = if (!pp) null else remember(scoreDp, factor, density.density) {
+    val give = if (!pp) null else remember(scoreDp, factor, density.density, marker) {
         with(density) {
             val scorePx = scoreDp.dp.toPx()
-            val chipPx = kotlin.math.ceil(measure(PP_TEXT, HubPp.TEXT_PX, 700)) + (2 * HubPp.PAD + HubPp.GAP + HubPp.NAME_GAP).dp.toPx()
+            val markPx = if (marker == RowMarker.BALL) HubBall.ICON_W.dp.toPx() else kotlin.math.ceil(measure(PP_TEXT, HubPp.TEXT_PX, 700)) + (2 * HubPp.PAD).dp.toPx()
+            val chipPx = markPx + (HubPp.GAP + HubPp.NAME_GAP).dp.toPx()
             val freePx = (HubCardMetrics.INNER_W - HubCardMetrics.logoW(factor) - HubCardMetrics.logoGap(factor) - HubCardMetrics.nameW(factor)).dp.toPx() - scorePx
             HubPp.nameGive(freePx, chipPx, HubPp.NAME_GIVE_MAX.dp.toPx())?.let { kotlin.math.ceil(it.toDp().value).toInt() }
         }
@@ -274,7 +288,7 @@ private fun TeamRow(team: TeamLine, name: HubName, league: League, index: Int, p
         Spacer(Modifier.weight(1f))
         val scoreStyle = GuideUi.sans(scoreSize, FontWeight.Bold, scoreColor).copy(fontFeatureSettings = "tnum", textAlign = TextAlign.End)
         if (give != null) {
-            PpChip(Modifier.testTag(SPORTS_PP_TAG + nameTag))
+            if (marker == RowMarker.BALL) BallIcon(Modifier.testTag(SPORTS_BALL_TAG + nameTag)) else PpChip(Modifier.testTag(SPORTS_PP_TAG + nameTag))
             Spacer(Modifier.width(HubPp.GAP.dp))
             Line(scoreText, scoreStyle, Modifier.width(scoreDp.dp))
         } else Line(scoreText, scoreStyle, Modifier.width(HubCardMetrics.SCORE_W.dp))
@@ -301,12 +315,15 @@ internal fun cardHighlights(g: app.thebox.core.sports.GameSnapshot, nowMs: Long,
 
 /** The bottom row: the status pill, then at most one chip (§1.2); the chip is hidden when both do not fit, never the pill. */
 @Composable
-private fun BottomRow(pill: SportsText.HubPill, gameId: String, followed: Boolean, highlights: Boolean) {
-    val chip = followed || highlights
+private fun BottomRow(pill: SportsText.HubPill, gameId: String, followed: Boolean, highlights: Boolean, field: HubBall.FieldMark? = null) {
+    val chip = field != null || followed || highlights
     Layout(
         content = {
             StatusPill(pill, Modifier.testTag(SPORTS_STATE_TAG + gameId))
-            if (followed) {
+            // (Owner request 2026-11-28) A live football game's field line takes the chip's place and the rest of the row.
+            if (field != null) {
+                FieldStrip(field, Modifier.testTag(HUB_FIELD_TAG + gameId))
+            } else if (followed) {
                 Chip(Modifier) { Line(androidx.compose.ui.res.stringResource(R.string.sports_hub_chip_following), GuideUi.sans(HubCardMetrics.CHIP_PX, FontWeight.SemiBold, AccentText), Modifier.testTag(SPORTS_FOLLOWING_TAG + gameId)) }
             } else if (highlights) {
                 Chip(Modifier) {
@@ -321,8 +338,10 @@ private fun BottomRow(pill: SportsText.HubPill, gameId: String, followed: Boolea
     ) { ms, c ->
         val loose = Constraints(maxHeight = c.maxHeight)
         val p = ms[0].measure(loose)
-        val k = if (chip) ms.getOrNull(1)?.measure(loose) else null
         val gap = HubCardMetrics.BOTTOM_GAP.dp.roundToPx()
+        val room = c.maxWidth - p.width - gap
+        val k = if (!chip) null else if (field == null) ms.getOrNull(1)?.measure(loose)
+        else if (room >= HubBall.FIELD_MIN_W.dp.roundToPx()) ms.getOrNull(1)?.measure(Constraints.fixed(room, c.maxHeight)) else null
         val fits = k != null && p.width + gap + k.width <= c.maxWidth
         layout(c.maxWidth, c.maxHeight) {
             p.placeRelative(0, (c.maxHeight - p.height) / 2)

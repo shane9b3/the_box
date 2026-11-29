@@ -298,6 +298,10 @@
     <!-- (Owner request 2026-11-28) The power-play chip beside a team, and how a screen reader says it. %1$s team name. -->
     <string name="sports_hub_chip_pp">PP</string>
     <string name="sports_hub_desc_pp">%1$s on the power play.</string>
+    <!-- (Owner request 2026-11-28) Football on the card. %1$s team name, %2$s the spot ("BUF 49", "50"). -->
+    <string name="sports_hub_desc_ball_at">%1$s have the ball at %2$s.</string>
+    <string name="sports_hub_desc_ball">%1$s have the ball.</string>
+    <string name="sports_hub_desc_ball_spot">Ball at %1$s.</string>
     <!-- (Review L2) The panel's headline. %1$s away name, %2$d away score, %3$s home name, %4$d home score. -->
     <string name="sports_hub_desc_headline_score">%1$s (%2$d) vs. %3$s (%4$d)</string>
     <!-- Before the game. %1$s away, %2$s home. -->

@@ -312,6 +312,76 @@ class HubScreenshotTest {
     }
 
     /**
+     * (Owner request 2026-11-28) Football on the cards: the yellow ball beside the team with possession and, in the
+     * bottom row, the field line with the spot under the ball; inside the card at Default and Largest, also when delayed
+     * (the widest pill) and deep in the away end (the label is kept inside the strip).
+     */
+    @Test
+    fun theFootballCardsShowPossessionAndTheBallSpot() {
+        val live = NflHubTestKit.mnfLive()
+        // The rules: LIVE only; the fraction runs from the away goal line (0) to the home one (1).
+        assertEquals(Side.AWAY, HubBall.possession(live))
+        assertEquals(HubBall.FieldMark(0.65f, "WSH 35"), HubBall.field(live))
+        assertEquals(HubBall.FieldMark(0.2f, "CIN 20"), HubBall.field(NflHubTestKit.mnfLive(play = app.thebox.core.sports.NflPlay.Down(1, 10, false, app.thebox.core.sports.FieldPos(Side.AWAY, 20)))))
+        assertEquals(HubBall.FieldMark(0.5f, "50"), HubBall.field(NflHubTestKit.mnfLive(play = app.thebox.core.sports.NflPlay.Down(1, 10, false, app.thebox.core.sports.FieldPos(null, 50)))))
+        assertEquals(null, HubBall.field(NflHubTestKit.mnfLive(play = app.thebox.core.sports.NflPlay.None)))
+        assertEquals(null, HubBall.field(NflHubTestKit.mnfLive(phase = GamePhase.INTERMISSION, breakKind = app.thebox.core.sports.NflBreak.HALFTIME)))
+        assertEquals(null, HubBall.possession(NflHubTestKit.mnfLive(phase = GamePhase.INTERMISSION, breakKind = app.thebox.core.sports.NflBreak.HALFTIME)))
+        assertEquals(null, HubBall.possession(this.live))
+        assertEquals(null, HubBall.field(this.live))
+        assertEquals(0f, HubBall.labelX(ballX = 10f, labelW = 80f, width = 200f))
+        assertEquals(120f, HubBall.labelX(ballX = 195f, labelW = 80f, width = 200f))
+        assertEquals(60f, HubBall.labelX(ballX = 100f, labelW = 80f, width = 200f))
+
+        val deep = NflHubTestKit.mnfLive(play = app.thebox.core.sports.NflPlay.Down(3, 2, false, app.thebox.core.sports.FieldPos(Side.AWAY, 3)), possession = Side.HOME, delayed = true)
+        val cards = listOf(
+            GameCardModel(live, followed = true, anchorMono = 0L),
+            GameCardModel(deep.copy(id = deep.id.copy(id = "N2")), followed = false, anchorMono = 0L),
+        )
+        val size = mutableStateOf(TextSize.DEFAULT)
+        UiTextScale.running = size.value
+        rule.setContent {
+            UiTextScale.running = size.value
+            BoxTheme {
+                key(size.value) {
+                    Row(
+                        Modifier.testTag(SHOT).background(DesignTokens.Colors.Canvas).padding(16.dp).width((968 + 32).dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        cards.forEachIndexed { i, c ->
+                            Box(Modifier.width(HubCardMetrics.CARD_W.dp).testTag("nfl_card_$i")) {
+                                HubCard(c, clock24 = false, selected = false, leftColumn = i == 0, showHighlights = true, optionsText = null, onEnter = {}, onFocusChange = {})
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fun bounds(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        for ((s, label) in listOf(TextSize.DEFAULT to "default", TextSize.LARGEST to "largest")) {
+            size.value = s
+            rule.waitForIdle()
+            for ((i, id) in listOf("401873078", "N2").withIndex()) {
+                val card = bounds("nfl_card_$i")
+                val tag = if (i == 0) SPORTS_AWAY_NAME_TAG else SPORTS_HOME_NAME_TAG
+                val ball = bounds(SPORTS_BALL_TAG + tag + id)
+                assertTrue("$label $i: the ball is right of the name", ball.left >= bounds(tag + id).right)
+                assertTrue("$label $i: and inside the card", ball.right <= card.right - HubCardMetrics.PAD)
+                val strip = bounds(HUB_FIELD_TAG + id)
+                val pill = bounds(SPORTS_STATE_TAG + id)
+                assertTrue("$label $i: the strip is right of the pill", strip.left >= pill.right)
+                assertTrue("$label $i: the strip ends at the card's padding", strip.right <= card.right - HubCardMetrics.PAD + 1)
+                assertTrue("$label $i: the strip is worth drawing: ${strip.width}", strip.width >= HubBall.FIELD_MIN_W)
+                val spot = rule.onAllNodesWithTag(HUB_FIELD_LABEL_TAG, useUnmergedTree = true).fetchSemanticsNodes()[i].boundsInRoot
+                assertTrue("$label $i: the spot stays inside the strip", spot.left >= strip.left && spot.right <= strip.right + 1)
+                assertTrue("$label $i: and inside the card's height", spot.bottom <= card.bottom)
+            }
+            assertEquals("$label: the field line takes the Following chip's place", 0, rule.onAllNodesWithTag(SPORTS_FOLLOWING_TAG + "401873078", useUnmergedTree = true).fetchSemanticsNodes().size)
+            save("hub-cards-nfl-ball-$label", SHOT)
+        }
+    }
+
+    /**
      * (Emulator E1) At every text size the media area's tag, logos and caption never overlap: the logos shrink to the band
      * between the tag and the caption, and are dropped below `MatchupArtFit.LOGO_MIN`.
      */

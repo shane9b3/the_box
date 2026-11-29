@@ -1833,3 +1833,7 @@ c8314a15ccfa683b426be6e820448f2ef08a6d563cef779cdb9919cc24a12ee0  sports-tab/hub
 2053897a79b37743b414687df6f47c6ab5c7dd5a52bf8670322d1e2f7ee39dd6  sports-tab/hub-cards-pp-largest.png
 ad6b4bce447d0d536379908a5243e10f1f76ae38da9e6600c51add3518d2061e  sports-tab/hub-panel-pp-default.png
 e8539d79ba3085c494a66ad1804822ce32257babb6b347888ad3c0294f77d8ad  sports-tab/hub-panel-pp-largest.png
+
+# 2026-11-28 (owner request: football possession and field line on the hub cards): 2 new entries sports-tab/hub-cards-nfl-ball-*.png
+85b184f064259b5fcf96127afa903bac4c0f23eea0ca2b0728b864ab796d399f  sports-tab/hub-cards-nfl-ball-default.png
+55c6f947185522fc9b785932498cef14fcfa42e96dd9e992a8700f7a4074fef4  sports-tab/hub-cards-nfl-ball-largest.png

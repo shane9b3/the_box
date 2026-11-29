@@ -1469,3 +1469,12 @@ spoken description adds "<team> on the power play."
 Source: the NHL board carries the state for every game. A CHL board game carries none (the scores list has no penalties,
 and the once-a-minute game summary is too old to call a two-minute penalty), so no chip is drawn there; the CHL hub's L4 /
 R5 (no power-play state in the CHL panel) is unchanged.
+
+**Football on the cards (owner request 2026-11-28).** `HubBall`: a yellow football beside the team with possession, in the
+PP chip's place (left of the score, the same room rule); and in the bottom row, right of the status pill, a red field line
+(a tick every ten yards, full height at the goal lines and midfield) with a red football at the ball's spot and the spot
+under it ("BUF 49", "50" at midfield), kept inside the strip. The line runs from the away team's goal line (left) to the
+home team's. Both read the board snapshot's `LeagueDetail.Nfl` and show only while LIVE; possession is the feed's (absent
+after a kick-off, never guessed); the strip needs a down or a kick-off with a spot and at least 120 design px beside the
+pill. While the strip shows it takes the place of the "✓ Following" / "Highlights" chip (the row has no room for both; the
+panel's Follow slot still shows the followed state). Cards only; the panel keeps its situation line.
