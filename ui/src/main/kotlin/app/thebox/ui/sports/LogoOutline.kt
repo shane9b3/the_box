@@ -29,6 +29,16 @@ internal object LogoOutline {
     /** The outline's width at 1920 px wide (1 design px = width / 1920). */
     const val WIDTH_DESIGN_PX = 3f
 
+    /** (Owner request 2026-11-28) The thinner outline on the score cards' small logos. */
+    const val CARD_WIDTH_DESIGN_PX = 2f
+
+    /**
+     * The score cards' "lost" bar, higher than the art's: the card is near-black, where a dark maroon measures 1.7 : 1 yet
+     * reads dim at the small size (the Petes on the plain card). Checked against the plain fill only, so focus never
+     * adds or removes the outline.
+     */
+    const val CARD_CONTRAST_MIN = 2.0
+
     /** An edge pixel's contrast against the half below this counts as lost (1.0 = identical luminance). */
     const val EDGE_CONTRAST_MIN = 1.6
 
@@ -41,11 +51,11 @@ internal object LogoOutline {
     /** Near-white at about 95 % alpha. */
     const val OUTLINE_ARGB = 0xF2FFFFFF.toInt()
 
-    /** The outline's radius in device px for [density] device px per design px; at least 1. */
-    fun radiusPx(density: Float): Int = (WIDTH_DESIGN_PX * density).roundToInt().coerceAtLeast(1)
+    /** The outline's radius in device px for [density] device px per design px and a [designPx] wide outline; at least 1. */
+    fun radiusPx(density: Float, designPx: Float = WIDTH_DESIGN_PX): Int = (designPx * density).roundToInt().coerceAtLeast(1)
 
     /** The share (0..1) of [logo]'s edge pixels whose contrast against [backdrop] (opaque ARGB) is below [EDGE_CONTRAST_MIN]; 0 when it has no edge. */
-    fun closeEdgeShare(logo: Bitmap, backdrop: Int): Float {
+    fun closeEdgeShare(logo: Bitmap, backdrop: Int, minContrast: Double = EDGE_CONTRAST_MIN): Float {
         val w = logo.width
         val h = logo.height
         if (w <= 0 || h <= 0) return 0f
@@ -61,13 +71,14 @@ internal object LogoOutline {
             val rim = x == 0 || y == 0 || x == w - 1 || y == h - 1 || !body(i - 1) || !body(i + 1) || !body(i - w) || !body(i + w)
             if (!rim) continue
             edge++
-            if (Contrast.ratio(px[i] or (0xFF shl 24), bg) < EDGE_CONTRAST_MIN) lost++
+            if (Contrast.ratio(px[i] or (0xFF shl 24), bg) < minContrast) lost++
         }
         return if (edge == 0) 0f else lost.toFloat() / edge
     }
 
     /** True when [logo] on [backdrop] needs the outline ([closeEdgeShare] at least [LOST_SHARE_MIN]). */
-    fun needsOutline(logo: Bitmap, backdrop: Int): Boolean = closeEdgeShare(logo, backdrop) >= LOST_SHARE_MIN
+    fun needsOutline(logo: Bitmap, backdrop: Int, minContrast: Double = EDGE_CONTRAST_MIN): Boolean =
+        closeEdgeShare(logo, backdrop, minContrast) >= LOST_SHARE_MIN
 
     /**
      * [logo] with the outline behind it, padded by [radius] px on every side ((w + 2r) × (h + 2r)), the logo's pixels at
@@ -113,6 +124,6 @@ internal object LogoOutline {
     }
 
     /** [logo] itself when its edge contrasts with [backdrop]; else [outlined] with [radius]. */
-    fun forBackdrop(logo: Bitmap, backdrop: Int, radius: Int): Bitmap =
-        if (needsOutline(logo, backdrop)) outlined(logo, radius) else logo
+    fun forBackdrop(logo: Bitmap, backdrop: Int, radius: Int, minContrast: Double = EDGE_CONTRAST_MIN): Bitmap =
+        if (needsOutline(logo, backdrop, minContrast)) outlined(logo, radius) else logo
 }

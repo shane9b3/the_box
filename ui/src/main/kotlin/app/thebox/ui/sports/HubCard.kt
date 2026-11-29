@@ -58,6 +58,7 @@ import app.thebox.core.settings.UiTextScale
 import app.thebox.core.sports.FailKind
 import app.thebox.core.sports.GamePhase
 import app.thebox.core.sports.League
+import app.thebox.core.sports.Side
 import app.thebox.core.sports.TeamLine
 import app.thebox.core.sports.group
 import app.thebox.core.sports.isChl
@@ -114,8 +115,8 @@ internal object HubCardMetrics {
 }
 
 /** The card's fills (§1.1): normal, focused, and the status pill's live fill. */
-private val CardFill = Color(0xFF171C24)
-private val CardFocusFill = Color(0xFF2A3340)
+internal val HubCardFill = Color(0xFF171C24)
+internal val HubCardFocusFill = Color(0xFF2A3340)
 private val LiveFill = Color(0xFF5A1F24)
 private val AccentText = DesignTokens.Colors.AccentText
 
@@ -159,18 +160,25 @@ internal fun HubCard(
     val away = remember(g) { HubNames.of(league, g.away) }
     val home = remember(g) { HubNames.of(league, g.home) }
     val refused = if (card.refused) SportsText.failure(res, FailKind.REFUSED, league) else null
+    val pp = HubPp.side(g)
     val desc = run {
         val head = if (g.away.score != null && g.home.score != null && g.phase != GamePhase.SCHEDULED && g.phase != GamePhase.PRE) {
             res.getString(R.string.sports_hub_desc_card_score, away.full, g.away.score!!, home.full, g.home.score!!)
         } else res.getString(R.string.sports_hub_desc_card_matchup, away.full, home.full)
         buildString {
             append(head).append(' ').append(SportsText.state(res, g, clock24, nowMs = nowMs)).append('.')
+            when (pp) {
+                Side.AWAY -> append(' ').append(res.getString(R.string.sports_hub_desc_pp, away.full))
+                Side.HOME -> append(' ').append(res.getString(R.string.sports_hub_desc_pp, home.full))
+                null -> Unit
+            }
             if (card.followed) append(' ').append(res.getString(R.string.sports_hub_desc_following))
             if (refused != null) append(' ').append(refused)
             if (optionsText != null) append(' ').append(optionsText)
         }
     }
     val focusable = LocalHubFocusable.current
+    val fill = if (focused) HubCardFocusFill else HubCardFill
     val ring = when {
         focused -> Modifier.border(4.dp, GuideUi.Accent, shape)
         selected -> Modifier.border(2.dp, GuideUi.Accent, shape)
@@ -191,7 +199,7 @@ internal fun HubCard(
                 else if (leftColumn && e.key == Key.DirectionLeft) { if (e.type == KeyEventType.KeyDown) onEnter(); true }
                 else false
             }
-            .background(if (focused) CardFocusFill else CardFill, shape)
+            .background(fill, shape)
             .then(ring)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onEnter)
             .semantics(mergeDescendants = true) { contentDescription = desc },
@@ -213,9 +221,9 @@ internal fun HubCard(
                 val winner = if (g.phase == GamePhase.FINAL && g.away.score != null && g.home.score != null) {
                     if (g.away.score!! > g.home.score!!) 0 else if (g.home.score!! > g.away.score!!) 1 else -1
                 } else -1
-                TeamRow(g.away, away, league, 0, g.phase, winner, SPORTS_AWAY_NAME_TAG + g.id.id, measure)
+                TeamRow(g.away, away, league, 0, g.phase, winner, SPORTS_AWAY_NAME_TAG + g.id.id, measure, pp == Side.AWAY)
                 Spacer(Modifier.height(HubCardMetrics.ROW_GAP.dp))
-                TeamRow(g.home, home, league, 1, g.phase, winner, SPORTS_HOME_NAME_TAG + g.id.id, measure)
+                TeamRow(g.home, home, league, 1, g.phase, winner, SPORTS_HOME_NAME_TAG + g.id.id, measure, pp == Side.HOME)
             }
             Spacer(Modifier.weight(1f))
             BottomRow(pill, g.id.id, card.followed, showHighlights && cardHighlights(g, nowMs + (detail?.clockSkewMs ?: skewMs), detail))
@@ -223,29 +231,53 @@ internal fun HubCard(
     }
 }
 
+/** The chip's text for measuring (the string resource is the same two letters in every locale shipped). */
+private const val PP_TEXT = "PP"
+internal const val SPORTS_PP_TAG = "sports_pp_"
+
 /** One team row: the logo slot, the name column (place over nickname) and the score (§1.2). */
 @Composable
-private fun TeamRow(team: TeamLine, name: HubName, league: League, index: Int, phase: GamePhase, winner: Int, nameTag: String, measure: Measure) {
+private fun TeamRow(team: TeamLine, name: HubName, league: League, index: Int, phase: GamePhase, winner: Int, nameTag: String, measure: Measure, pp: Boolean = false) {
     val factor = UiTextScale.factor
     val density = LocalDensity.current
-    val nameCol = HubCardMetrics.nameW(factor)
-    val nameSize = remember(name, factor, density.density) { HubFit.nameSize(name, with(density) { nameCol.dp.toPx() }, measure) }
     val scoreText = if (phase == GamePhase.SCHEDULED || phase == GamePhase.PRE || phase == GamePhase.POSTPONED) "" else team.score?.toString().orEmpty()
     val scoreSize = remember(scoreText, factor, density.density) { HubFit.scoreSize(scoreText, with(density) { HubCardMetrics.SCORE_W.dp.toPx() }, measure) }
     val scoreColor = if (winner >= 0 && winner != index) GuideUi.Fg55 else GuideUi.Fg
+    // (Owner request 2026-11-28) The PP chip sits just left of the score, in the room the score's digits leave in their
+    // column; when that is short (Largest, a two-digit score) the name column gives up the difference, up to
+    // HubPp.NAME_GIVE_MAX, past which the chip is not drawn. Without a power play the row is laid out exactly as before.
+    // The score is drawn in tabular figures, every digit as wide as "0": measured so, and given exactly that width.
+    val scoreDp = if (!pp) HubCardMetrics.SCORE_W else remember(scoreText, scoreSize, factor, density.density) {
+        with(density) { kotlin.math.ceil(kotlin.math.ceil(measure("0".repeat(scoreText.length), scoreSize, 700)).toDp().value).toInt() + 2 }
+            .coerceAtMost(HubCardMetrics.SCORE_W)
+    }
+    val give = if (!pp) null else remember(scoreDp, factor, density.density) {
+        with(density) {
+            val scorePx = scoreDp.dp.toPx()
+            val chipPx = kotlin.math.ceil(measure(PP_TEXT, HubPp.TEXT_PX, 700)) + (2 * HubPp.PAD + HubPp.GAP + HubPp.NAME_GAP).dp.toPx()
+            val freePx = (HubCardMetrics.INNER_W - HubCardMetrics.logoW(factor) - HubCardMetrics.logoGap(factor) - HubCardMetrics.nameW(factor)).dp.toPx() - scorePx
+            HubPp.nameGive(freePx, chipPx, HubPp.NAME_GIVE_MAX.dp.toPx())?.let { kotlin.math.ceil(it.toDp().value).toInt() }
+        }
+    }
+    val nameCol = HubCardMetrics.nameW(factor) - (give ?: 0)
+    val nameSize = remember(name, factor, density.density, nameCol) { HubFit.nameSize(name, with(density) { nameCol.dp.toPx() }, measure) }
     Row(Modifier.fillMaxWidth().height(HubCardMetrics.ROW_H.dp), verticalAlignment = Alignment.CenterVertically) {
-        HubLogo(team, league, HubCardMetrics.logoW(factor), HubCardMetrics.logoH(factor))
+        HubLogo(team, league, HubCardMetrics.logoW(factor), HubCardMetrics.logoH(factor), 
+            // (Owner request 2026-11-28) Checked against the plain fill only, so focus never adds or removes the outline.
+            backdrop = HubCardFill, outlineDesignPx = LogoOutline.CARD_WIDTH_DESIGN_PX, outlineContrast = LogoOutline.CARD_CONTRAST_MIN,
+        )
         Spacer(Modifier.width(HubCardMetrics.logoGap(factor).dp))
         Column(Modifier.width(nameCol.dp).testTag(nameTag), verticalArrangement = Arrangement.Center) {
             val style = GuideUi.sans(nameSize, FontWeight.SemiBold).copy(lineHeight = textSp(34))
             name.cardLines.forEach { Line(it, style) }
         }
         Spacer(Modifier.weight(1f))
-        Line(
-            scoreText,
-            GuideUi.sans(scoreSize, FontWeight.Bold, scoreColor).copy(fontFeatureSettings = "tnum", textAlign = TextAlign.End),
-            Modifier.width(HubCardMetrics.SCORE_W.dp),
-        )
+        val scoreStyle = GuideUi.sans(scoreSize, FontWeight.Bold, scoreColor).copy(fontFeatureSettings = "tnum", textAlign = TextAlign.End)
+        if (give != null) {
+            PpChip(Modifier.testTag(SPORTS_PP_TAG + nameTag))
+            Spacer(Modifier.width(HubPp.GAP.dp))
+            Line(scoreText, scoreStyle, Modifier.width(scoreDp.dp))
+        } else Line(scoreText, scoreStyle, Modifier.width(HubCardMetrics.SCORE_W.dp))
     }
 }
 
@@ -336,9 +368,13 @@ internal fun HubLogo(
     /**
      * (Owner report 2026-11-28) The opaque colour the logo sits on (the matchup art's half). When set, a logo whose edge
      * vanishes into it gets [LogoOutline]'s outline, computed once off the main thread and cached; a logo that contrasts
-     * draws exactly as without it. Null (the cards, the sheets) = no check.
+     * draws exactly as without it. Null (the sheets) = no check. The score cards pass their plain fill.
      */
     backdrop: Color? = null,
+    /** The outline's width in design px: the matchup art's by default, [LogoOutline.CARD_WIDTH_DESIGN_PX] on the smaller card logos. */
+    outlineDesignPx: Float = LogoOutline.WIDTH_DESIGN_PX,
+    /** The contrast below which an edge pixel counts as lost ([LogoOutline.CARD_CONTRAST_MIN] on the score cards). */
+    outlineContrast: Double = LogoOutline.EDGE_CONTRAST_MIN,
 ) {
     val loader = LocalShellImageLoader.current
     val context = LocalContext.current
@@ -363,7 +399,7 @@ internal fun HubLogo(
         value = bmp
     }
     val bg = backdrop?.toArgb()
-    val radius = LogoOutline.radiusPx(density)
+    val radius = LogoOutline.radiusPx(density, outlineDesignPx)
     val outlined by produceState(
         if (url != null && bg != null) OutlineCache.get(url, w, h, bg, radius) else null, logo, url, bg, radius,
     ) {
@@ -372,7 +408,7 @@ internal fun HubLogo(
         OutlineCache.get(url, w, h, bg, radius)?.let { value = it; return@produceState }
         val made = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val src = base.asAndroidBitmap()
-            val out = LogoOutline.forBackdrop(src, bg, radius)
+            val out = LogoOutline.forBackdrop(src, bg, radius, outlineContrast)
             if (out === src) OutlinedLogo(base, 0) else OutlinedLogo(out.asImageBitmap(), radius)
         }
         OutlineCache.put(url, w, h, bg, radius, made)
@@ -398,9 +434,9 @@ internal fun HubLogo(
 /** A logo as drawn on a backdrop: [image] with [padPx] of outline on each side (0 = the logo itself, no outline). */
 internal class OutlinedLogo(val image: ImageBitmap, val padPx: Int)
 
-/** (Owner report 2026-11-28) [HubLogo]'s outline results by URL, slot, backdrop and ring width: about two per game shown. */
+/** (Owner report 2026-11-28) [HubLogo]'s outline results by URL, slot, backdrop and ring width: two per game on the matchup art, two per score card. */
 internal object OutlineCache {
-    private val lru = android.util.LruCache<String, OutlinedLogo>(32)
+    private val lru = android.util.LruCache<String, OutlinedLogo>(128)
     private fun key(url: String, w: Int, h: Int, bg: Int, r: Int) = "$url@${w}x$h#${Integer.toHexString(bg)}r$r"
     fun get(url: String, w: Int, h: Int, bg: Int, r: Int): OutlinedLogo? = lru.get(key(url, w, h, bg, r))
     fun put(url: String, w: Int, h: Int, bg: Int, r: Int, v: OutlinedLogo) { lru.put(key(url, w, h, bg, r), v) }

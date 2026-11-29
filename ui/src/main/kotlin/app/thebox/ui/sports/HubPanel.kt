@@ -354,6 +354,8 @@ internal data class PanelContent(
     /** NFL / CHL with nothing extra (§7.1): the one line instead of rows. */
     val moreSoon: String?,
     val plan: HubPanelPlan.Plan,
+    /** (Owner request 2026-11-28) The side on the power play ([HubPp.side]); null = no chip in the stats header. */
+    val ppSide: Side? = null,
 )
 
 internal object HubPanelContents {
@@ -415,6 +417,7 @@ internal object HubPanelContents {
             rows = kept, loading = loading, note = note, noteWarn = note != null, error = error,
             summary = summary.take(plan.summaryLines), channelLine = channelLine, media = mediaSpec,
             mediaDesc = mediaDesc(res, m, g, mediaSpec, away, home, clock24, locale), moreSoon = moreSoon, plan = plan,
+            ppSide = HubPp.side(g),
         )
     }
 
@@ -736,6 +739,7 @@ internal object HubPanelPlan {
 const val HUB_PANEL_TAG = "hub_panel"
 const val HUB_PILL_TAG = "hub_panel_pill"
 const val HUB_HEADLINE_TAG = "hub_panel_headline"
+internal const val HUB_PP_TAG = "hub_panel_pp"
 internal const val HUB_HEADLINE_AWAY_TAG = "hub_panel_headline_away"
 internal const val HUB_HEADLINE_HOME_TAG = "hub_panel_headline_home"
 const val HUB_CHANNEL_LINE_TAG = "hub_panel_channel"
@@ -1004,9 +1008,22 @@ private fun Stats(c: PanelContent) {
     if (c.rows.isEmpty() && c.error == null) return
     Row(Modifier.fillMaxWidth().height(HubPanelPlan.header(factor).dp), verticalAlignment = Alignment.CenterVertically) {
         val st = GuideUi.sans(22, FontWeight.SemiBold, GuideUi.Fg55)
-        Line(c.headerAway, st, Modifier.weight(1f))
-        Line(c.headerCentre, st.copy(textAlign = TextAlign.Center), Modifier.weight(1f))
-        Line(c.headerHome, st.copy(textAlign = TextAlign.End), Modifier.weight(1f))
+        if (c.ppSide == null) {
+            Line(c.headerAway, st, Modifier.weight(1f))
+            Line(c.headerCentre, st.copy(textAlign = TextAlign.Center), Modifier.weight(1f))
+            Line(c.headerHome, st.copy(textAlign = TextAlign.End), Modifier.weight(1f))
+        } else {
+            // (Owner request 2026-11-28) The PP chip beside the name of the team with the man advantage.
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Line(c.headerAway, st, Modifier.weight(1f, fill = false))
+                if (c.ppSide == Side.AWAY) PpChip(Modifier.padding(start = HubPp.GAP.dp).testTag(HUB_PP_TAG))
+            }
+            Line(c.headerCentre, st.copy(textAlign = TextAlign.Center), Modifier.weight(1f))
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                if (c.ppSide == Side.HOME) PpChip(Modifier.padding(end = HubPp.GAP.dp).testTag(HUB_PP_TAG))
+                Line(c.headerHome, st.copy(textAlign = TextAlign.End), Modifier.weight(1f, fill = false))
+            }
+        }
     }
     c.note?.let { Line(it, GuideUi.sans(22, FontWeight.Medium, GuideUi.Warn), Modifier.fillMaxWidth().height(HubPanelPlan.summaryLine(factor).dp).testTag(HUB_NOTE_TAG)) }
     if (c.error != null) {

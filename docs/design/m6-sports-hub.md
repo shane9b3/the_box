@@ -1451,3 +1451,21 @@ At the owner's request the page's footer is gone: the key hints ("OK Options", "
 - `Redact` already masks registered secrets and per-URL transient tokens and strips query strings.
 - The guarded controller delegates `PlaybackController` by `inner`.
 - The score bug draws only in FULL, so it never sits over a clip.
+
+## Owner requests, 2026-11-28: logo outline on the score cards; power-play chip
+
+**Logo outline on the score cards.** `LogoOutline` (first used on the matchup art) now also runs on the score cards' logos.
+The card checks each logo against its plain fill (`HubCardFill`) with a higher bar than the art (`CARD_CONTRAST_MIN` 2.0
+against 1.6: a dark maroon measures 1.7 : 1 on the near-black card yet reads dim at 88 px) and a thinner ring
+(`CARD_WIDTH_DESIGN_PX` 2). The check never uses the focused fill, so focus does not add or remove an outline.
+
+**Power-play chip.** A yellow rounded chip with "PP" (22 px bold, dark ink) beside the team with the man advantage:
+on the card's team row just left of the score, and in the panel's stats header beside the team's name. Rule (`HubPp.side`):
+a hockey snapshot's own `powerPlay`, while LIVE or INTERMISSION (a penalty carried over the break) and not in the shootout,
+the same gate as the score bug. On the card the chip uses the room the score's digits leave; when that is short (Largest, a
+two-digit score) the name column gives up the difference, up to 56 design px, past which the chip is not drawn. The card's
+spoken description adds "<team> on the power play."
+
+Source: the NHL board carries the state for every game. A CHL board game carries none (the scores list has no penalties,
+and the once-a-minute game summary is too old to call a two-minute penalty), so no chip is drawn there; the CHL hub's L4 /
+R5 (no power-play state in the CHL panel) is unchanged.

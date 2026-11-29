@@ -1828,3 +1828,8 @@ a8a6b2e460a676d1be3e121ebe107e4cf39529f5b8ef15b6e57d1d5d4a35acd4  sports-tab/chl
 922842a6f35117a4dd4b29b21123c7ecb209eb7a0a2f1eefded95c857ea1d1ba  sports-tab/chl-goals-live-ohl.png
 5abc906d031dc372789eb66869f8854cf10f65f1663dec2a5d2a19bc2c8c7342  sports-tab/chl-goals-live-none-ohl.png
 d6416470c4358ebf98c87bcadb3641d84949ae3c479d75489aaef2351500cdd7  sports-tab/chl-box-live-ohl.png
+# 2026-11-28 (owner request: the power-play chip on the hub card and panel): 4 new entries sports-tab/hub-*-pp-*.png
+c8314a15ccfa683b426be6e820448f2ef08a6d563cef779cdb9919cc24a12ee0  sports-tab/hub-cards-pp-default.png
+2053897a79b37743b414687df6f47c6ab5c7dd5a52bf8670322d1e2f7ee39dd6  sports-tab/hub-cards-pp-largest.png
+ad6b4bce447d0d536379908a5243e10f1f76ae38da9e6600c51add3518d2061e  sports-tab/hub-panel-pp-default.png
+e8539d79ba3085c494a66ad1804822ce32257babb6b347888ad3c0294f77d8ad  sports-tab/hub-panel-pp-largest.png

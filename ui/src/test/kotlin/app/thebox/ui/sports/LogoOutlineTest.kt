@@ -131,6 +131,19 @@ class LogoOutlineTest {
         assertEquals(1, LogoOutline.radiusPx(0.1f))
     }
 
+    @Test
+    fun theScoreCardOutlinesADarkMaroonLogoAndKeepsALightOne() {
+        // (Owner request 2026-11-28) The score card checks its logos against its plain fill with a higher bar and a 2 px ring.
+        val fill = HubCardFill.toArgb()
+        assertFalse("1.7 : 1 passes the art's bar", LogoOutline.needsOutline(petesLike(), fill))
+        assertTrue("but not the card's", LogoOutline.needsOutline(petesLike(), fill, LogoOutline.CARD_CONTRAST_MIN))
+        assertTrue(LogoOutline.needsOutline(disc(0xFF000000.toInt()), fill, LogoOutline.CARD_CONTRAST_MIN))
+        assertFalse(LogoOutline.needsOutline(disc(0xFFFFFFFF.toInt()), fill, LogoOutline.CARD_CONTRAST_MIN))
+        assertFalse("a mid grey keeps its edge", LogoOutline.needsOutline(disc(grey), fill, LogoOutline.CARD_CONTRAST_MIN))
+        assertEquals(2, LogoOutline.radiusPx(1f, LogoOutline.CARD_WIDTH_DESIGN_PX))
+        assertEquals(1, LogoOutline.radiusPx(1280f / 1920f, LogoOutline.CARD_WIDTH_DESIGN_PX))
+    }
+
     // ---------------------------------------------------------------- the shape
 
     @Test

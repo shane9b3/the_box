@@ -15,7 +15,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import app.thebox.core.guide.fakes.GuideFixtures
 import app.thebox.core.settings.TextSize
@@ -23,6 +25,7 @@ import app.thebox.core.settings.UiTextScale
 import app.thebox.core.sports.GameClock
 import app.thebox.core.sports.GameMedia
 import app.thebox.core.sports.GamePhase
+import app.thebox.core.sports.GameSnapshot
 import app.thebox.core.sports.Market
 import app.thebox.core.sports.PeriodKind
 import app.thebox.core.sports.PeriodLabel
@@ -138,7 +141,7 @@ class HubScreenshotTest {
 
     private fun slot(a: SlotAction, l: SlotLabel, enabled: Boolean = true, n: Int = 0) = HubSlot(a, l, enabled, n)
 
-    private fun liveModel(): HubPanelModel {
+    private fun liveModel(live: GameSnapshot = this.live): HubPanelModel {
         val goals = listOf(goal(1, Side.AWAY, 1, 0, 11), goal(2, Side.HOME, 1, 1, 12, strength = Strength.PP), goal(3, Side.AWAY, 2, 1, 13, period = 2))
         val d = detailOf(live, goals, listOf(PeriodScore(PeriodLabel(PeriodKind.REG, 1), 1, 1), PeriodScore(PeriodLabel(PeriodKind.REG, 2), 1, 0)))
         val info = ClipInfo(ClipRef(13, ClipKind.GOAL, live.id), "Matthews snipes it", null, 46_000L, "https://img.test/goal.jpg", null)
@@ -235,6 +238,76 @@ class HubScreenshotTest {
         for ((s, label) in listOf(TextSize.DEFAULT to "default", TextSize.LARGEST to "largest")) {
             size.value = s
             save("hub-cards-$label", SHOT)
+        }
+    }
+
+    /**
+     * (Owner request 2026-11-28) The power-play chip: beside the team with the man advantage on the card (left of its score,
+     * clear of the name and inside the card) at Default and Largest, also with a two-digit score; and in the panel's header.
+     */
+    @Test
+    fun thePowerPlayChipOnTheCardAndInThePanel() {
+        val pp = app.thebox.core.sports.PowerPlay(Side.AWAY, app.thebox.core.sports.PowerPlayKind.ONE_MAN, 84)
+        // The side rule: hockey, LIVE or INTERMISSION, never the shootout or a final.
+        assertEquals(Side.AWAY, HubPp.side(live.copy(powerPlay = pp)))
+        assertEquals(Side.AWAY, HubPp.side(live.copy(powerPlay = pp, phase = GamePhase.INTERMISSION)))
+        assertEquals(null, HubPp.side(live))
+        assertEquals(null, HubPp.side(live.copy(powerPlay = pp, periodKind = PeriodKind.SO)))
+        assertEquals(null, HubPp.side(final.copy(powerPlay = pp)))
+
+        val cards = listOf(
+            GameCardModel(live.copy(powerPlay = pp), followed = true, anchorMono = 0L),
+            GameCardModel(live.copy(id = live.id.copy(id = "G1b"), away = team("CBJ", "Blue Jackets", 10), home = team("VGK", "Golden Knights", 12), powerPlay = pp.copy(side = Side.HOME)), followed = false, anchorMono = 0L),
+        )
+        val size = mutableStateOf(TextSize.DEFAULT)
+        val model = mutableStateOf<HubPanelModel?>(null)
+        UiTextScale.running = size.value
+        rule.setContent {
+            UiTextScale.running = size.value
+            BoxTheme {
+                key(size.value) {
+                    val m = model.value
+                    if (m == null) {
+                        Row(
+                            Modifier.testTag(SHOT).background(DesignTokens.Colors.Canvas).padding(16.dp).width((968 + 32).dp),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        ) {
+                            cards.forEachIndexed { i, c ->
+                                Box(Modifier.width(HubCardMetrics.CARD_W.dp).testTag("pp_card_$i")) {
+                                    HubCard(c, clock24 = false, selected = false, leftColumn = i == 0, showHighlights = true, optionsText = null, onEnter = {}, onFocusChange = {})
+                                }
+                            }
+                        }
+                    } else {
+                        Box(Modifier.testTag(SHOT).background(DesignTokens.Colors.Canvas).padding(16.dp)) {
+                            HubPanel(m, clock24 = false, slotRequesters = androidx.compose.runtime.remember { List(3) { FocusRequester() } }, onSlot = {}, onSlotFocus = {}, onExit = {}, entered = false)
+                        }
+                    }
+                }
+            }
+        }
+        for ((s, label) in listOf(TextSize.DEFAULT to "default", TextSize.LARGEST to "largest")) {
+            size.value = s
+            model.value = null
+            rule.waitForIdle()
+            val awayChip = rule.onNodeWithTag(SPORTS_PP_TAG + SPORTS_AWAY_NAME_TAG + "G1", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val awayName = rule.onNodeWithTag(SPORTS_AWAY_NAME_TAG + "G1", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val card0 = rule.onNodeWithTag("pp_card_0", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue("$label: the chip is right of the name column", awayChip.left >= awayName.right)
+            assertTrue("$label: and inside the card's padding", awayChip.right <= card0.right - HubCardMetrics.PAD)
+            assertEquals("$label: no chip on the other team", 0, rule.onAllNodesWithTag(SPORTS_PP_TAG + SPORTS_HOME_NAME_TAG + "G1", useUnmergedTree = true).fetchSemanticsNodes().size)
+            // Two-digit scores: the chip is still drawn (the name column gives way) and stays inside the card.
+            val homeChip = rule.onNodeWithTag(SPORTS_PP_TAG + SPORTS_HOME_NAME_TAG + "G1b", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val homeName = rule.onNodeWithTag(SPORTS_HOME_NAME_TAG + "G1b", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val card1 = rule.onNodeWithTag("pp_card_1", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue("$label: two digits, right of the name", homeChip.left >= homeName.right)
+            assertTrue("$label: two digits, inside the card", homeChip.right <= card1.right - HubCardMetrics.PAD)
+            rule.onNodeWithText("12", useUnmergedTree = true).assertExists("$label: the score is whole, never cut")
+            save("hub-cards-pp-$label", SHOT)
+            model.value = liveModel(live.copy(powerPlay = pp))
+            rule.waitForIdle()
+            assertEquals(1, rule.onAllNodesWithTag(HUB_PP_TAG, useUnmergedTree = true).fetchSemanticsNodes().size)
+            save("hub-panel-pp-$label", SHOT)
         }
     }
 
