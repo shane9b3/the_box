@@ -1899,7 +1899,10 @@ internal class PlaybackControllerImpl @Inject constructor(
         }
         c.counters = result.second
         var decision = result.first
-        if (decision !is LadderDecision.Fail && !c.firstMediaReached &&
+        // L14s (docs/decisions/2026-12-06-live-404-retry.md): the provider is still starting the channel, so the switch
+        // deadline does not fail this wait (the ladder ends it itself at CHANNEL_START_WAIT_MS).
+        val startWait = isChannelStartWait(c, signal, decision)
+        if (!startWait && decision !is LadderDecision.Fail && !c.firstMediaReached &&
             now >= c.switchDeadlineAtMs &&
             !(settings.current.reconnectAttempts < 0 && isTransient(signal))
         ) {
@@ -1907,6 +1910,12 @@ internal class PlaybackControllerImpl @Inject constructor(
         }
         if (c.tsRetry) decision = settleTsRetryOnFailure(c, decision)
         if (c.tsRetryCycle) decision = tsRetryAfterMedia(c, decision)
+        // Each retry of the wait opens a fresh switch window, so the deadline does not clip its delay and whatever follows
+        // the last 404 gets one normal window. Only when the wait is what runs (a TS-retry settle may have replaced it).
+        if (startWait && isChannelStartWait(c, signal, decision)) {
+            c.switchDeadlineAtMs = now + settings.current.streamSwitchTimeoutMs
+            armSwitchTimeout(c)
+        }
         execute(c, decision, signal, error)
     }
 
@@ -1951,6 +1960,15 @@ internal class PlaybackControllerImpl @Inject constructor(
         }
     }
 
+    /** The ladder's L14s: the only row that answers a 404/410 before first media with RetrySame. */
+    private fun isChannelStartWait(c: Cycle, signal: FailureSignal, decision: LadderDecision): Boolean =
+        decision is LadderDecision.RetrySame && !c.firstMediaReached && !c.isClip &&
+            when (signal) {
+                is FailureSignal.Http -> signal.status == 404 || signal.status == 410
+                is FailureSignal.ReconnectExhausted -> signal.lastStatus == 404 || signal.lastStatus == 410
+                else -> false
+            }
+
     private fun ladderContext(c: Cycle, reResolveAllowed: Boolean): LadderContext {
         val now = clock.nowMs()
         val s = session
@@ -1960,6 +1978,7 @@ internal class PlaybackControllerImpl @Inject constructor(
             nowMs = now,
             msSinceTuneStart = now - c.startedAtMs,
             msSinceSwitchWindowStart = now - (c.switchDeadlineAtMs - settings.current.streamSwitchTimeoutMs),
+            startWaitAllowed = !c.isClip,
             firstFrameRendered = c.firstMediaReached,
             isLive = !c.isArchive,
             isArchive = c.isArchive,

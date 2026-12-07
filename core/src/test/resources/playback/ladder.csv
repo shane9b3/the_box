@@ -74,8 +74,17 @@ L13a;Http 400 PROGRESSIVE;;Fail(FORBIDDEN);LHX
 L13a;Http 403 ARCHIVE;archive=true,live=false;RetrySame(delayMs=1500);L2
 L13a;Http 403 ARCHIVE;archive=true,live=false,limitSteps=1;ReResolve(delayMs=1500, refreshAccount=true, rotateBase=false);L3
 L13a;Http 403 ARCHIVE;archive=true,live=false,limitSteps=2,account=ACTIVE,active=1,max=1;Fail(CONNECTION_LIMIT);L4
-L14;Http 404 PROGRESSIVE;;Fail(CHANNEL_OFFLINE);L14
-L14;Http 410 HLS_MANIFEST;format=HLS;Fail(CHANNEL_OFFLINE);L14
+# ---- L14s (2026-12-06): a live 404/410 before first media is retried for 90 s (a channel the provider starts on demand)
+L14s;Http 404 PROGRESSIVE;;RetrySame(delayMs=3000);L14s
+L14s;Http 410 HLS_MANIFEST;format=HLS;RetrySame(delayMs=3000);L14s
+L14s;Http 404 PROGRESSIVE;ms=89999;RetrySame(delayMs=3000);L14s
+L14s;Http 404 PROGRESSIVE;ms=90000;Fail(CHANNEL_OFFLINE);L14
+L14s;Http 404 PROGRESSIVE;ms=600000,attempts=-1;Fail(CHANNEL_OFFLINE);L14
+L14s;Http 404 UNKNOWN;format=HLS;Fail(CHANNEL_OFFLINE);L14
+L14s;Http 404 PROGRESSIVE;account=DISABLED;Fail(CHANNEL_OFFLINE);L14
+L14s;ReconnectExhausted 404 bytes;;RetrySame(delayMs=3000);L14s
+L14;Http 404 PROGRESSIVE;firstFrame=true,ms=60000;Fail(CHANNEL_OFFLINE);L14
+L14;Http 410 HLS_MANIFEST;format=HLS,ms=90000;Fail(CHANNEL_OFFLINE);L14
 L14;ReconnectExhausted 404 bytes;firstFrame=true,ms=60000;Fail(CHANNEL_OFFLINE);L14
 # ---- L15 5xx/408/429
 L15;Http 500 PROGRESSIVE;;ReResolve(delayMs=1000, refreshAccount=false, rotateBase=false);L15

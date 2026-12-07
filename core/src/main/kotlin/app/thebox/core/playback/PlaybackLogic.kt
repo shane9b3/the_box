@@ -106,6 +106,8 @@ data class LadderContext(
      * a repair decided at 14 s was failed by the deadline 0.6 s later). Defaults to [msSinceTuneStart].
      */
     val msSinceSwitchWindowStart: Long = msSinceTuneStart,
+    /** L14s: false for clips, whose 404 is final (a live or archive tune leaves the default). */
+    val startWaitAllowed: Boolean = true,
 )
 
 enum class AccountGate { UNKNOWN, ACTIVE, EXPIRED, DISABLED, AUTH_FAILED }

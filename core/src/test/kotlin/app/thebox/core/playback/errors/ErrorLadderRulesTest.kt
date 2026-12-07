@@ -163,7 +163,7 @@ class ErrorLadderRulesTest {
         assertEquals("Http", le.detail.signal)
         assertEquals(listOf(NextStep.RETRY, NextStep.STOP_AND_WAIT), le.actions)
 
-        val offline = assertIs<LadderDecision.Fail>(ladder.decide(FailureSignal.Http(404, LoadOrigin.PROGRESSIVE), ctx()).first).error
+        val offline = assertIs<LadderDecision.Fail>(ladder.decide(FailureSignal.Http(404, LoadOrigin.PROGRESSIVE), ctx(mapOf("ms" to "90000"))).first).error
         assertEquals(listOf(NextStep.PREVIOUS_CHANNEL, NextStep.RETRY), offline.actions)
         assertNull(offline.detail.activeConnections)
 
@@ -261,5 +261,27 @@ class ErrorLadderRulesTest {
             c = t.counters
         }
         assertEquals(listOf("L31", "L32", "L33", "L33b"), rows)
+    }
+
+    /**
+     * L14s (docs/decisions/2026-12-06-live-404-retry.md, review finding 1): the 404 wait is bounded by time and moves no
+     * counter, so the failure that follows it still has its whole budget.
+     */
+    @Test
+    fun channelStartWaitSpendsNoRetryBudget() {
+        val http404 = FailureSignal.Http(404, LoadOrigin.PROGRESSIVE)
+        var c = ctx(mapOf("ms" to "0"))
+        repeat(29) { n ->
+            val t = ladder.trace(http404, ctx(mapOf("ms" to (n * 3_000L).toString())).copy(counters = c.counters))
+            assertEquals("L14s", t.row)
+            assertEquals(c.counters, t.counters, "no counter moves at retry $n")
+            c = c.copy(counters = t.counters)
+        }
+        val after = ladder.trace(
+            FailureSignal.Network(app.thebox.core.playback.NetworkFailureKind.TIMEOUT, beforeFirstByte = true),
+            ctx(mapOf("ms" to "88000")).copy(counters = c.counters, msSinceSwitchWindowStart = 1_000),
+        )
+        assertEquals("L17", after.row)
+        assertIs<LadderDecision.Fail>(ladder.decide(http404, ctx(mapOf("ms" to "90000", "attempts" to "-1"))).first)
     }
 }

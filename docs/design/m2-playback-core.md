@@ -2043,6 +2043,7 @@ Rows are evaluated top to bottom; the first whose condition holds wins. "Fail(X)
 | L11 | `Http(404/410)`, origin PROGRESSIVE or HLS_MANIFEST | `backupAvailable && settings.failoverToBackup` (v1.1) | `TryBackupSource` | v1: never available |
 | L12 | `Http(404/410)`, origin HLS_SEGMENT | `transientRetries == 0` (the loader already retried twice) | `ReResolve(0)` (playlist moved on: fresh session at live) | then Fail(CHANNEL_OFFLINE) |
 | L13 | `Http(404/410)` | archive session | Fail(CATCHUP_NOT_IN_ARCHIVE) | M4's probe moves to the next variant |
+| L14s | `Http(404/410)` | (2026-12-06, `docs/decisions/2026-12-06-live-404-retry.md`) live, not archive, before first media, origin PROGRESSIVE or HLS_MANIFEST, account unknown or active, less than 90 s since the tune | RetrySame(3 s); no counter moves; exempt from the stream-switch timeout, and the controller opens a fresh switch window at each retry | time: 90 s |
 | L14 | `Http(404/410)` | otherwise | Fail(CHANNEL_OFFLINE) (actions: TRY_BACKUP only when available, PREVIOUS_CHANNEL when one exists, RETRY) | — |
 | L15 | `Http(5xx, 408, 429)` | `transientRetries < attemptsSetting` | `ReResolve(CONTROLLER_RETRY_DELAYS_MS[n] ± 20 %, rotateBase = beforeFirstByte && baseRotations < baseCount − 1)`; notice `Reconnecting(n+1, m)` once first frame had been rendered | exhausted → Fail(SERVER_ERROR) |
 | L16 | `Network(DNS)` | `baseRotations < baseCount − 1` | `ReResolve(0, rotateBase = true)` | then one `ReResolve(1,000)`; then Fail(DNS_FAILURE) (action USE_SECURE_DNS) |
@@ -2100,7 +2101,7 @@ Rows are evaluated top to bottom; the first whose condition holds wins. "Fail(X)
 | Auth failure (401, `auth:0`) | Http 401 → L1 | AUTH_REJECTED | Account details · Edit login |
 | Expired (`status:Expired`) | L1 / L21 | ACCOUNT_EXPIRED | Account details |
 | Connection limit (403/458/509 after a zap, or `active ≥ max`) | L2–L4 | CONNECTION_LIMIT (`active/max`) | Retry · Stop and wait |
-| Offline channel (404) | L11–L14 | CHANNEL_OFFLINE | Try backup source (v1.1) · Previous channel · Retry |
+| Offline channel (404) | L11–L14 (L14s retries a live 404 for 90 s first) | CHANNEL_OFFLINE | Try backup source (v1.1) · Previous channel · Retry |
 | Format refused (405/406), both failed | L9–L10 | FORMAT_REFUSED | Playlist settings · Diagnostics |
 | HTML or tiny body instead of a stream | L21/L22 | WEB_PAGE_INSTEAD / EMPTY_RESPONSE | Account details · Retry |
 | Timeout / no data in 15 s | timeout rule, L17, L20 | NO_DATA_TIMEOUT | Retry · Diagnostics |

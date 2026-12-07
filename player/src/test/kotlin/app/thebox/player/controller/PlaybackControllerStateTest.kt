@@ -525,6 +525,59 @@ class PlaybackControllerStateTest {
 
     /** A connection reset under Media3's HTTP source: classified Network(RESET), a transient signal (L19). */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun http404(): PlaybackException = androidx.media3.exoplayer.ExoPlaybackException.createForSource(
+        androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+            404, null, null, emptyMap(),
+            androidx.media3.datasource.DataSpec(android.net.Uri.parse("http://panel.example:8080/x.ts")), ByteArray(0),
+        ),
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+    )
+
+    /**
+     * L14s (docs/decisions/2026-12-06-live-404-retry.md): a channel the provider is still starting answers 404. Each
+     * retry opens a fresh switch window, so the 15 s deadline neither fails the wait nor clips the 3 s delay; when the
+     * ladder ends the wait the card is CHANNEL_OFFLINE.
+     */
+    @Test
+    fun live404BeforeFirstMediaKeepsRetryingPastTheSwitchTimeout() {
+        f.ladder.script = { _, ctx ->
+            if (ctx.msSinceTuneStart < 60_000) LadderDecision.RetrySame(3_000) else LadderDecision.Fail(PlaybackError(PlaybackErrorCode.CHANNEL_OFFLINE))
+        }
+        f.controller.tune(TuneTarget.Channel(CH1))
+        f.idle()
+        var rounds = 0
+        while (f.state !is PlaybackState.Error && rounds < 40) {
+            val builds = f.sources.builds.size
+            f.exo.emitError(http404())
+            f.idle()
+            if (f.state is PlaybackState.Error) break
+            assertTrue("waiting, not failed, at round $rounds: ${f.state}", f.state is PlaybackState.Connecting)
+            f.advance(2_900)
+            assertEquals("the 3 s delay is not clipped (round $rounds)", builds, f.sources.builds.size)
+            f.advance(200)
+            assertEquals("retried (round $rounds)", builds + 1, f.sources.builds.size)
+            rounds++
+        }
+        assertTrue("retried well past the 15 s switch timeout: $rounds rounds", rounds >= 19)
+        assertEquals(PlaybackErrorCode.CHANNEL_OFFLINE, (f.state as PlaybackState.Error).error.code)
+        assertTrue(f.ladder.seen.all { it.ctx.startWaitAllowed })
+    }
+
+    /** After the last 404 the stream gets one normal switch window: silence then fails at 15 s, not at once and not never. */
+    @Test
+    fun switchWindowAfterA404WaitIsOneNormalWindow() {
+        f.ladder.script = { _, _ -> LadderDecision.RetrySame(3_000) }
+        f.controller.tune(TuneTarget.Channel(CH1))
+        f.idle()
+        f.advance(14_000)
+        f.exo.emitError(http404())
+        f.idle()
+        f.advance(14_000)
+        assertTrue("28 s after the tune, 14 s after the 404: still waiting: ${f.state}", f.state !is PlaybackState.Error)
+        f.advance(1_200)
+        assertEquals(PlaybackErrorCode.CHANNEL_OFFLINE, (f.state as PlaybackState.Error).error.code)
+    }
+
     private fun resetError(): PlaybackException = androidx.media3.exoplayer.ExoPlaybackException.createForSource(
         androidx.media3.datasource.HttpDataSource.HttpDataSourceException(
             java.io.IOException("reset"),

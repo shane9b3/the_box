@@ -46,6 +46,14 @@ object ErrorConstants {
     /** Default of `PlaybackSettings.streamSwitchTimeoutMs` (§2.4). */
     const val DEFAULT_STREAM_SWITCH_TIMEOUT_MS = 15_000L
 
+    /**
+     * L14s (docs/decisions/2026-12-06-live-404-retry.md): how long a live channel that answers 404/410 before its first
+     * media keeps being retried, and how often. Measured on the owner's provider: a channel started on demand answered
+     * 404 for about 50 s, then redirected to its stream server.
+     */
+    const val CHANNEL_START_WAIT_MS = 90_000L
+    const val CHANNEL_START_RETRY_MS = 3_000L
+
     const val HLS_SEGMENT_404_RETRIES = 2
     const val HLS_SEGMENT_404_DELAY_MS = 500L
     val LOAD_RETRY_BASE_DELAYS_MS = longArrayOf(500L, 1_000L, 2_000L)
@@ -387,6 +395,21 @@ class ErrorLadderImpl(
         // media (a mid-play re-open) stays with LHX.
         Row("L13a", { it.status == HTTP_BAD_REQUEST && it.ctx.isArchive && !it.ctx.firstFrameRendered }) {
             Step(it.fail(PlaybackErrorCode.CATCHUP_NOT_IN_ARCHIVE), it.c, PlaybackErrorCode.CATCHUP_NOT_IN_ARCHIVE)
+        },
+        // L14s (owner request 2026-12-06, docs/decisions/2026-12-06-live-404-retry.md): a provider that is still starting a
+        // channel answers 404 until the stream is up; other players keep asking. Before first media a live open is
+        // retried on the same URL every CHANNEL_START_RETRY_MS until CHANNEL_START_WAIT_MS after the tune, then L14
+        // (on "Unlimited" too: a dead channel must end in its card). The bound is time, so no counter moves: the rows
+        // that follow the wait (L12, L15, L17, L19) keep their whole budget. Exempt from the stream-switch timeout,
+        // which is shorter than a start; the controller opens a fresh switch window at each of these retries.
+        Row("L14s", {
+            val o = (it.s as? FailureSignal.Http)?.origin
+            httpIn(it, GONE_STATUSES) && it.ctx.startWaitAllowed && !it.ctx.isArchive && !it.ctx.firstFrameRendered &&
+                (it.ctx.accountStatus == AccountGate.UNKNOWN || it.ctx.accountStatus == AccountGate.ACTIVE) &&
+                (o == LoadOrigin.PROGRESSIVE || o == LoadOrigin.HLS_MANIFEST) &&
+                it.ctx.msSinceTuneStart < ErrorConstants.CHANNEL_START_WAIT_MS
+        }) { e ->
+            Step(LadderDecision.RetrySame(ErrorConstants.CHANNEL_START_RETRY_MS), e.c, PlaybackErrorCode.CHANNEL_OFFLINE, timeoutExempt = true)
         },
         Row("L14", { httpIn(it, GONE_STATUSES) }) { Step(it.fail(PlaybackErrorCode.CHANNEL_OFFLINE), it.c, PlaybackErrorCode.CHANNEL_OFFLINE) },
 
